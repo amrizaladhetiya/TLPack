@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_canvas">#0D1117</color>
+    <color name="bg_card">#161B22</color>
+    <color name="bg_card_elevated">#1C2331</color>
+    <color name="bg_option_unselected">#111622</color>
+    <color name="border_subtle">#263244</color>
+
+    <color name="accent_cyan">#0EA5E9</color>
+    <color name="accent_cyan_bg">#1F0EA5E9</color>
+    <color name="accent_cyan_pressed">#0284C7</color>
+
+    <color name="status_active_green">#10B981</color>
+    <color name="status_active_text">#6EE7B7</color>
+    <color name="status_active_bg">#1F10B981</color>
+
+    <color name="status_idle_text">#CBD5E1</color>
+    <color name="status_idle_dot">#94A3B8</color>
+    <color name="status_idle_bg">#293548</color>
+
+    <color name="status_warn_amber">#F59E0B</color>
+    <color name="status_warn_text">#FCD34D</color>
+    <color name="status_warn_bg">#1FF59E0B</color>
+
+    <color name="danger_red">#EF4444</color>
+    <color name="danger_red_bg">#1FEF4444</color>
+
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+
+    <color name="bubble_bg">#E60D1117</color>
+</resources>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Top-left viewfinder bracket -->
+    <path
+        android:pathData="M3,8 L3,4 Q3,3 4,3 L8,3"
+        android:strokeWidth="2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Top-right viewfinder bracket -->
+    <path
+        android:pathData="M16,3 L20,3 Q21,3 21,4 L21,8"
+        android:strokeWidth="2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Bottom-left viewfinder bracket -->
+    <path
+        android:pathData="M3,16 L3,20 Q3,21 4,21 L8,21"
+        android:strokeWidth="2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Bottom-right viewfinder bracket -->
+    <path
+        android:pathData="M16,21 L20,21 Q21,21 21,20 L21,16"
+        android:strokeWidth="2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Crisp T monogram -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M5.5,7.5 h6 v2 h-2 v7 h-2 v-7 h-2 z" />
+    <!-- Crisp L monogram -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M13,7.5 h2 v7 h3.5 v2 h-5.5 z" />
+</vector>
