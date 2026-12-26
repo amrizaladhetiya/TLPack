@@ -1,0 +1,17 @@
+{
+  "provider": "instant",
+  "mode": "fast",
+  "tone": "santai",
+  "target_lang": "id",
+  "cache_capacity": 2000,
+  "groq": {
+    "api_key": "",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "llama-3.3-70b-versatile"
+  },
+  "gemini": {
+    "api_key": "",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "model": "gemini-2.5-flash"
+  }
+}

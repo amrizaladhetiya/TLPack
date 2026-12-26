@@ -1,0 +1,97 @@
+name: Release Windows v1
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    name: Build & Package TLPack Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".TrimStart("v")
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart("v")
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests and Clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build optimized release binary (with embedded icon & metadata)
+        run: cargo build --release --workspace
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Package Installer (.exe), Portable (.zip), and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          ./installer/package.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TLPack-v${{ steps.meta.outputs.version }}-windows-x64
+          path: |
+            dist/TLPack-Setup-v${{ steps.meta.outputs.version }}.exe
+            dist/TLPack-v${{ steps.meta.outputs.version }}-portable.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TLPack ${{ steps.meta.outputs.tag }} (Windows)
+          generate_release_notes: true
+          body: |
+            ## TLPack ${{ steps.meta.outputs.tag }} — Real-Time Screen Translator (Inggris → Indonesia)
+
+            **Pure Rust • ~2.3 MB • 0 MB VRAM • < 15 MB Idle RAM**
+
+            ### Pilih Paket Unduhan
+            - **`TLPack-Setup-v${{ steps.meta.outputs.version }}.exe`** *(Direkomendasikan)* — Installer Windows per-user (tanpa UAC/Admin, otomatis Start Menu, Desktop shortcut, dan pengaturan aman di `%AppData%\TLPack`).
+            - **`TLPack-v${{ steps.meta.outputs.version }}-portable.zip`** — Versi portabel tinggal ekstrak & klik `TLPack.exe` (`config.json` tersimpan di folder yang sama).
+            - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi hasil build transparan GitHub Actions.
+
+            > **Catatan Windows SmartScreen:** Karena belum menggunakan sertifikat *Code Signing* berbayar, Windows mungkin menampilkan peringatan *"Windows protected your PC"* saat pertama kali dibuka. Klik **More info → Run anyway**.
+          files: |
+            dist/TLPack-Setup-v${{ steps.meta.outputs.version }}.exe
+            dist/TLPack-v${{ steps.meta.outputs.version }}-portable.zip
+            dist/SHA256SUMS.txt

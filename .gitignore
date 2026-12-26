@@ -1,0 +1,19 @@
+# Rust build artifacts & release packages
+/target/
+/dist/
+*.pdb
+
+# Local binaries & runtime personal data (NEVER commit personal API keys or logs!)
+TLPack.exe
+config.json
+config.json.tmp
+portable.flag
+*.log
+*.log.*
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
