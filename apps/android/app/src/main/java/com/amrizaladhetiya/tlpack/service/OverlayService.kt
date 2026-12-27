@@ -56,6 +56,7 @@ import com.amrizaladhetiya.tlpack.core.shouldTranslateText
 import com.amrizaladhetiya.tlpack.data.TlpackPrefs
 import com.amrizaladhetiya.tlpack.model.computeSnapEdgeX
 import com.amrizaladhetiya.tlpack.ocr.MlKitOcrEngine
+import com.amrizaladhetiya.tlpack.overlay.DismissTargetOverlayView
 import com.amrizaladhetiya.tlpack.overlay.RegionSelectOverlayView
 import com.amrizaladhetiya.tlpack.overlay.TranslationOverlayView
 import com.amrizaladhetiya.tlpack.translate.TranslationEngine
@@ -95,6 +96,7 @@ class OverlayService : Service() {
 
     private var translationOverlay: TranslationOverlayView? = null
     private var regionSelectOverlay: RegionSelectOverlayView? = null
+    private var dismissTargetOverlay: DismissTargetOverlayView? = null
     private var quickMenuBackdrop: View? = null
     private var nudgePixelView: View? = null
     private var nudgeFlip: Boolean = false
@@ -214,6 +216,8 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         dismissQuickMenu()
         dismissRegionSelectOverlay()
+        dismissTargetOverlay?.hideZone()
+        dismissTargetOverlay?.invalidate()
         if (translationOverlay != null) {
             dismissTranslationOverlay(keepAutoMode = isAutoMangaEnabled)
         }
@@ -245,6 +249,7 @@ class OverlayService : Service() {
         dismissQuickMenu()
         dismissRegionSelectOverlay()
         dismissTranslationOverlay()
+        detachDismissTarget()
         detachNudgePixel()
         detachFloatingBubble()
         screenCapturer.release()
@@ -1017,6 +1022,15 @@ class OverlayService : Service() {
     // -------------------------------------------------------------------------
 
     private fun bringBubbleToFront() {
+        val dismiss = dismissTargetOverlay
+        if (dismiss != null) {
+            runCatching {
+                if (dismiss.isAttachedToWindow) {
+                    windowManager.removeView(dismiss)
+                }
+                windowManager.addView(dismiss, fullScreenOverlayParams(touchThrough = true))
+            }
+        }
         val view = bubbleView ?: return
         val params = bubbleParams ?: return
         runCatching {
@@ -1069,6 +1083,8 @@ class OverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility", "InflateParams")
     private fun attachFloatingBubble() {
+        attachDismissTarget()
+
         val view = LayoutInflater.from(this).inflate(R.layout.view_floating_bubble, null)
         bubbleContainer = view.findViewById(R.id.bubbleContainer)
         bubbleLogo = view.findViewById(R.id.imgBubbleLogo)
@@ -1102,8 +1118,12 @@ class OverlayService : Service() {
         var downRawY = 0f
         var startX = 0
         var startY = 0
+        var wmOffsetX = 0
+        var wmOffsetY = 0
         var isDragging = false
+        var inDismissZone = false
         var longPressTriggered = false
+        val bubbleLoc = IntArray(2)
 
         val longPressRunnable = Runnable {
             if (!isDestroyed && !isDragging && bubbleMode != BubbleMode.SCANNING) {
@@ -1124,7 +1144,16 @@ class OverlayService : Service() {
                     downRawY = event.rawY
                     startX = params.x
                     startY = params.y
+                    if (v.isAttachedToWindow) {
+                        v.getLocationOnScreen(bubbleLoc)
+                        wmOffsetX = bubbleLoc[0] - params.x
+                        wmOffsetY = bubbleLoc[1] - params.y
+                    } else {
+                        wmOffsetX = 0
+                        wmOffsetY = 0
+                    }
                     isDragging = false
+                    inDismissZone = false
                     longPressTriggered = false
                     mainHandler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT_MS)
                     true
@@ -1137,14 +1166,44 @@ class OverlayService : Service() {
                         isDragging = true
                         mainHandler.removeCallbacks(longPressRunnable)
                         dismissQuickMenu()
+                        dismissTargetOverlay?.showZone()
                     }
                     if (isDragging && v.isAttachedToWindow) {
                         val (curW, curH) = currentScreenSize()
-                        params.x = (startX + dx.toInt()).coerceIn(
+                        val rawX = (startX + dx.toInt()).coerceIn(
                             edgeMarginPx,
                             (curW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx),
                         )
-                        params.y = computeClampedY(startY + dy.toInt(), curH)
+                        val rawY = (startY + dy.toInt()).coerceIn(
+                            (12 * resources.displayMetrics.density).toInt(),
+                            (curH - bubbleSizePx).coerceAtLeast(0),
+                        )
+
+                        val dismiss = dismissTargetOverlay
+                        val metrics = dismiss?.currentScreenMetrics(curW, curH)
+                        val rawCenterScreenX = rawX + wmOffsetX + bubbleSizePx * 0.5f
+                        val rawCenterScreenY = rawY + wmOffsetY + bubbleSizePx * 0.5f
+                        val nowInDismiss = metrics != null && (
+                            metrics.isInsideCaptureZone(rawCenterScreenX, rawCenterScreenY) ||
+                                metrics.isInsideCaptureZone(event.rawX, event.rawY)
+                            )
+
+                        if (nowInDismiss != inDismissZone) {
+                            inDismissZone = nowInDismiss
+                            dismiss?.setHoveredState(nowInDismiss)
+                            if (nowInDismiss) {
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+
+                        if (nowInDismiss && metrics != null) {
+                            // Magnetic snap cleanly onto the bottom-center X circle.
+                            params.x = (metrics.centerX - bubbleSizePx * 0.5f - wmOffsetX).toInt()
+                            params.y = (metrics.centerY - bubbleSizePx * 0.5f - wmOffsetY).toInt()
+                        } else {
+                            params.x = rawX
+                            params.y = computeClampedY(rawY, curH)
+                        }
                         windowManager.updateViewLayout(v, params)
                     }
                     true
@@ -1152,10 +1211,25 @@ class OverlayService : Service() {
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
+                    val shouldCloseApp = event.actionMasked == MotionEvent.ACTION_UP &&
+                        isDragging && inDismissZone
+                    inDismissZone = false
+
+                    if (shouldCloseApp) {
+                        dismissTargetOverlay?.visibility = View.GONE
+                        Toast.makeText(this, getString(R.string.msg_tlpack_closed), Toast.LENGTH_SHORT)
+                            .show()
+                        stopSelf()
+                        return@setOnTouchListener true
+                    }
+
+                    dismissTargetOverlay?.hideZone()
+
                     if (longPressTriggered) {
                         // Quick menu already opened on long press.
                     } else if (isDragging) {
                         val (curW, curH) = currentScreenSize()
+                        params.y = computeClampedY(params.y, curH)
                         val targetX = computeSnapEdgeX(
                             currentX = params.x,
                             bubbleWidth = bubbleSizePx,
@@ -1181,6 +1255,25 @@ class OverlayService : Service() {
         bubbleView = view
         bubbleParams = params
         setBubbleMode(BubbleMode.READY)
+    }
+
+    private fun attachDismissTarget() {
+        if (dismissTargetOverlay != null) return
+        val overlay = DismissTargetOverlayView(this).apply {
+            visibility = View.GONE
+        }
+        windowManager.addView(overlay, fullScreenOverlayParams(touchThrough = true))
+        dismissTargetOverlay = overlay
+    }
+
+    private fun detachDismissTarget() {
+        val view = dismissTargetOverlay ?: return
+        dismissTargetOverlay = null
+        runCatching {
+            if (view.isAttachedToWindow) {
+                windowManager.removeView(view)
+            }
+        }
     }
 
     private fun detachFloatingBubble() {

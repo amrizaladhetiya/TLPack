@@ -89,7 +89,8 @@ TLPack menerjemahkan teks Inggris di layar **Windows** maupun **Android** secara
 | **Ketuk 1× Gelembung** | Scan & terjemahkan layar penuh (atau hentikan Auto Manga Mode jika aktif) |
 | **Tekan Tahan Gelembung** | Buka **Menu Cepat** (`Scan Area`, `Auto Manga ON/OFF`, `Dashboard`, `Matikan`) |
 | **Ketuk di luar kotak / ikon `X`** | Tutup overlay terjemahan manual |
-| **Seret Gelembung** | Pindah posisi (otomatis menempel ke tepi kiri/kanan) |
+| **Seret Gelembung ke `X` bawah tengah** | Tutup cepat TLPack (otomatis menyesuaikan tengah-bawah saat Portrait & game Landscape) |
+| **Seret Gelembung ke tepi layar** | Pindah posisi (otomatis menempel ke tepi kiri/kanan) |
 
 ---
 

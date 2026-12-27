@@ -4,6 +4,7 @@ import com.amrizaladhetiya.tlpack.core.AutoMangaConfig
 import com.amrizaladhetiya.tlpack.core.AutoMangaWatch
 import com.amrizaladhetiya.tlpack.core.BoundingBox
 import com.amrizaladhetiya.tlpack.core.CropRect
+import com.amrizaladhetiya.tlpack.core.DismissZoneGeometry
 import com.amrizaladhetiya.tlpack.core.GrayscaleThumbnail
 import com.amrizaladhetiya.tlpack.core.LayoutRect
 import com.amrizaladhetiya.tlpack.core.MangaAction
@@ -207,5 +208,27 @@ class Stage3CoreTest {
 
         // Must immediately return HIDE_OVERLAY rather than locking in misaligned boxes!
         assertEquals(MangaAction.HIDE_OVERLAY, watch.onFrame(pageScrolledSlightly, 860L))
+    }
+
+    @Test
+    fun dismissZoneCentersHorizontallyAtBottomInBothPortraitAndLandscape() {
+        val density = 3.0f
+
+        // Portrait phone (1080x2400)
+        val portrait = DismissZoneGeometry.compute(1080, 2400, density)
+        assertEquals(540f, portrait.centerX, 0.1f)
+        assertTrue(portrait.centerY in 2050f..2250f)
+        assertTrue(portrait.captureRadiusPx >= 220f)
+        assertTrue(portrait.isInsideCaptureZone(540f, portrait.centerY))
+        assertTrue(portrait.isInsideCaptureZone(540f + 180f, portrait.centerY))
+        assertFalse(portrait.isInsideCaptureZone(120f, 500f))
+
+        // Landscape game (2400x1080) — dead-center bottom with compact clearance
+        val landscape = DismissZoneGeometry.compute(2400, 1080, density)
+        assertEquals(1200f, landscape.centerX, 0.1f)
+        assertTrue(landscape.centerY in 860f..980f)
+        assertTrue(landscape.isInsideCaptureZone(1200f, landscape.centerY))
+        assertTrue(landscape.isInsideCaptureZone(1200f - 150f, landscape.centerY))
+        assertFalse(landscape.isInsideCaptureZone(200f, 300f))
     }
 }
