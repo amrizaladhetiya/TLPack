@@ -3,8 +3,7 @@ package com.amrizaladhetiya.tlpack.service
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * Process-local observable state for [OverlayService] and
- * [com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService] so
+ * Process-local observable state for [OverlayService] so
  * [com.amrizaladhetiya.tlpack.MainActivity] stays synchronized in real time.
  */
 object OverlayServiceState {
@@ -18,10 +17,6 @@ object OverlayServiceState {
 
     @Volatile
     var isAutoMangaEnabled: Boolean = false
-        private set
-
-    @Volatile
-    var isAccessibilityConnected: Boolean = false
         private set
 
     private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
@@ -50,11 +45,6 @@ object OverlayServiceState {
 
     internal fun setAutoMangaEnabled(enabled: Boolean) {
         isAutoMangaEnabled = enabled
-        notifyListeners()
-    }
-
-    fun setAccessibilityConnected(connected: Boolean) {
-        isAccessibilityConnected = connected
         notifyListeners()
     }
 

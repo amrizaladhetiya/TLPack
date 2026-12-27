@@ -41,7 +41,6 @@ import com.amrizaladhetiya.tlpack.MainActivity
 import com.amrizaladhetiya.tlpack.R
 import com.amrizaladhetiya.tlpack.capture.ProjectionConsentActivity
 import com.amrizaladhetiya.tlpack.capture.ScreenCapturer
-import com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService
 import com.amrizaladhetiya.tlpack.core.AutoMangaConfig
 import com.amrizaladhetiya.tlpack.core.AutoMangaWatch
 import com.amrizaladhetiya.tlpack.core.CropRect
@@ -135,12 +134,10 @@ class OverlayService : Service() {
             onProjectionRevoked = {
                 mainHandler.post {
                     OverlayServiceState.setHasCaptureConsent(false)
-                    if (!TlpackCaptureAccessibilityService.isConnected()) {
-                        if (isAutoMangaEnabled) {
-                            disableAutoMangaInternal(showToast = false)
-                        }
-                        dismissTranslationOverlay()
+                    if (isAutoMangaEnabled) {
+                        disableAutoMangaInternal(showToast = false)
                     }
+                    dismissTranslationOverlay()
                     if (!isDestroyed && OverlayServiceState.isRunning) {
                         startOrUpdateForeground(includeMediaProjection = false)
                     }
@@ -256,22 +253,9 @@ class OverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun hasAnyCaptureReady(): Boolean =
-        TlpackCaptureAccessibilityService.isConnected() || screenCapturer.hasActiveProjection
+    private fun hasAnyCaptureReady(): Boolean = screenCapturer.hasActiveProjection
 
     private fun captureFrameInternal(onCaptured: (Bitmap?) -> Unit) {
-        if (TlpackCaptureAccessibilityService.isConnected()) {
-            val dispatched = TlpackCaptureAccessibilityService.captureIfConnected { bitmap ->
-                if (bitmap != null || !screenCapturer.hasActiveProjection) {
-                    onCaptured(bitmap)
-                } else {
-                    val (w, h) = currentScreenSize()
-                    screenCapturer.captureSingleFrame(w, h, resources.displayMetrics.densityDpi, onCaptured)
-                }
-            }
-            if (dispatched) return
-        }
-
         val (screenW, screenH) = currentScreenSize()
         val densityDpi = resources.displayMetrics.densityDpi
         screenCapturer.captureSingleFrame(screenW, screenH, densityDpi, onCaptured)
@@ -603,12 +587,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun autoMangaPollIntervalMs(): Long =
-        if (TlpackCaptureAccessibilityService.isConnected()) {
-            AUTO_POLL_INTERVAL_ACCESSIBILITY_MS
-        } else {
-            AUTO_POLL_INTERVAL_PROJECTION_MS
-        }
+    private fun autoMangaPollIntervalMs(): Long = AUTO_POLL_INTERVAL_PROJECTION_MS
 
     private fun scheduleAutoMangaTick(delayMs: Long = autoMangaPollIntervalMs()) {
         mainHandler.removeCallbacks(autoMangaPollRunnable)
@@ -662,13 +641,7 @@ class OverlayService : Service() {
                 MangaAction.HIDE_OVERLAY -> {
                     bitmap.recycle()
                     dismissTranslationOverlay(keepAutoMode = true)
-                    scheduleAutoMangaTick(
-                        if (TlpackCaptureAccessibilityService.isConnected()) {
-                            AUTO_POLL_INTERVAL_ACCESSIBILITY_MS
-                        } else {
-                            420L
-                        },
-                    )
+                    scheduleAutoMangaTick(420L)
                 }
 
                 MangaAction.TRIGGER_SCAN -> {
@@ -1338,7 +1311,6 @@ class OverlayService : Service() {
 
         val contentText = when {
             isAutoMangaEnabled -> getString(R.string.notif_text_auto_manga)
-            TlpackCaptureAccessibilityService.isConnected() -> getString(R.string.notif_text_no_popup)
             projectionActive -> getString(R.string.notif_text_ready)
             else -> getString(R.string.notif_text)
         }
@@ -1379,7 +1351,6 @@ class OverlayService : Service() {
         private const val BUBBLE_HIDE_CAPTURE_DELAY_MS = 75L
         private const val LONG_PRESS_TIMEOUT_MS = 420L
         private const val AUTO_POLL_INTERVAL_PROJECTION_MS = 650L
-        private const val AUTO_POLL_INTERVAL_ACCESSIBILITY_MS = 1_200L
         private const val AUTO_THUMB_WIDTH = 120
         private const val IDLE_ALPHA = 0.55f
 

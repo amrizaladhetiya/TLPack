@@ -14,7 +14,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService
 import com.amrizaladhetiya.tlpack.data.TlpackPrefs
 import com.amrizaladhetiya.tlpack.databinding.ActivityMainBinding
 import com.amrizaladhetiya.tlpack.model.AiProviderPreset
@@ -166,29 +165,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 OverlayService.setAutoManga(this, false)
                 refreshUi()
-            }
-        }
-
-        binding.btnOpenAccessibility.setOnClickListener {
-            runCatching {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }.onFailure {
-                Toast.makeText(this, getString(R.string.msg_settings_error), Toast.LENGTH_SHORT)
-                    .show()
-            }
-        }
-
-        binding.btnOpenAppInfo.setOnClickListener {
-            runCatching {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:$packageName"),
-                    ),
-                )
-            }.onFailure {
-                Toast.makeText(this, getString(R.string.msg_settings_error), Toast.LENGTH_SHORT)
-                    .show()
             }
         }
 
@@ -363,32 +339,6 @@ class MainActivity : AppCompatActivity() {
             val running = OverlayServiceState.isRunning
             binding.switchMaster.isChecked = running
             binding.switchAutoManga.isChecked = OverlayServiceState.isAutoMangaEnabled
-
-            // Pop-up-free Accessibility capture card (Android 11+ only)
-            if (TlpackCaptureAccessibilityService.isSupported()) {
-                binding.cardCaptureMode.visibility = View.VISIBLE
-                val a11yActive = TlpackCaptureAccessibilityService.isConnected() ||
-                    OverlayServiceState.isAccessibilityConnected
-                if (a11yActive) {
-                    binding.txtCaptureModeBadge.text = getString(R.string.capture_badge_nopopup)
-                    binding.txtCaptureModeBadge.setBackgroundResource(R.drawable.bg_status_pill_active)
-                    binding.txtCaptureModeBadge.setTextColor(
-                        ContextCompat.getColor(this, R.color.status_active_text),
-                    )
-                    binding.txtCaptureModeDesc.text = getString(R.string.capture_desc_nopopup)
-                    binding.rowCaptureActions.visibility = View.GONE
-                } else {
-                    binding.txtCaptureModeBadge.text = getString(R.string.capture_badge_standard)
-                    binding.txtCaptureModeBadge.setBackgroundResource(R.drawable.bg_status_pill_idle)
-                    binding.txtCaptureModeBadge.setTextColor(
-                        ContextCompat.getColor(this, R.color.status_idle_text),
-                    )
-                    binding.txtCaptureModeDesc.text = getString(R.string.capture_desc_standard)
-                    binding.rowCaptureActions.visibility = View.VISIBLE
-                }
-            } else {
-                binding.cardCaptureMode.visibility = View.GONE
-            }
 
             if (running) {
                 binding.statusPill.setBackgroundResource(R.drawable.bg_status_pill_active)

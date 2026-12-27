@@ -18,17 +18,6 @@
     <string name="switch_auto_manga_desc">Otomatis terjemahkan halaman baru saat scroll manga/artikel (tembus sentuh)</string>
     <string name="control_gesture_tip">Ketuk 1× gelembung = Scan Layar • Tekan tahan gelembung = Scan Area &amp; Menu Cepat</string>
 
-    <string name="card_capture_mode_title">Mode Tanpa Pop-Up (Android 11+)</string>
-    <string name="capture_badge_nopopup">AKTIF</string>
-    <string name="capture_badge_standard">OPSIONAL</string>
-    <string name="capture_desc_nopopup">Aktif! Scan layar berjalan 1 ketuk tanpa pop-up izin rekam layar. Privasi aman: TLPack tidak membaca teks/kata sandi aplikasi lain.</string>
-    <string name="capture_desc_standard">Aktifkan layanan tangkap layar TLPack sekali agar scan tidak memunculkan pop-up izin setiap sesi. (Jika tombol abu-abu di Android 13+, buka Info Aplikasi → titik 3 kanan atas → Izinkan setelan terbatas.)</string>
-    <string name="btn_open_accessibility">Aktifkan di Aksesibilitas</string>
-    <string name="btn_open_app_info">Info Aplikasi</string>
-
-    <string name="accessibility_service_label">TLPack Tangkap Layar (Tanpa Pop-Up)</string>
-    <string name="accessibility_service_desc">Mengambil 1 tangkapan layar saat pengguna menekan tombol scan atau menyalakan Auto Manga Mode agar tidak perlu pop-up izin berulang. Tidak membaca kata sandi atau konten aplikasi secara diam-diam.</string>
-
     <string name="card_tone_title">Gaya Terjemahan</string>
     <string name="tone_casual_title">Santai</string>
     <string name="tone_casual_desc">Manga &amp; Game\nLuwes &amp; paham slang</string>
@@ -84,14 +73,13 @@
     <string name="msg_auto_manga_off">Auto Manga dimatikan.</string>
 
     <string name="footer_info_title">Cara Pakai Cepat (Inggris → Indonesia)</string>
-    <string name="footer_info_desc">• Ketuk 1× Gelembung: Scan &amp; terjemahkan seluruh layar.\n• Tekan Tahan Gelembung: Buka Menu Cepat (Scan Area kotak khusus dialog game, atau Auto Manga Mode).\n• Ketuk area kosong di luar kotak / ikon X untuk menutup terjemahan manual.\n• Aktifkan Mode Tanpa Pop-Up (opsional) agar tidak perlu izin rekam layar berulang.</string>
+    <string name="footer_info_desc">• Ketuk 1× Gelembung: Scan &amp; terjemahkan seluruh layar (izin tangkap layar hanya diminta sekali per sesi).\n• Tekan Tahan Gelembung: Buka Menu Cepat (Scan Area kotak khusus dialog game, atau Auto Manga Mode).\n• Ketuk area kosong di luar kotak / ikon X untuk menutup terjemahan manual.</string>
 
     <string name="notif_channel_name">TLPack Floating Bubble</string>
     <string name="notif_channel_desc">Menjaga Floating Bubble TLPack tetap aktif di atas aplikasi lain</string>
     <string name="notif_title">TLPack aktif di layar</string>
     <string name="notif_text">Ketuk gelembung untuk scan • Tekan tahan untuk menu cepat</string>
     <string name="notif_text_ready">Siap scan layar (ketuk gelembung untuk terjemahkan)</string>
-    <string name="notif_text_no_popup">Mode Tanpa Pop-Up aktif — siap scan 1 ketuk</string>
     <string name="notif_text_auto_manga">Auto Manga Mode aktif — scroll bebas, ketuk gelembung untuk jeda</string>
     <string name="notif_action_stop">Matikan</string>
 
