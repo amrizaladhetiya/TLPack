@@ -22,17 +22,25 @@ import com.amrizaladhetiya.tlpack.model.maskApiKey
 import com.amrizaladhetiya.tlpack.model.sanitizeClipboardApiKey
 import com.amrizaladhetiya.tlpack.service.OverlayService
 import com.amrizaladhetiya.tlpack.service.OverlayServiceState
+import com.amrizaladhetiya.tlpack.translate.TranslationEngine
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Dark Mode Dashboard matching TLPack Windows v1.0.
- * Manages overlay/notification permissions, Floating Bubble toggle, tone, and free AI presets.
+ * Manages overlay/notification permissions, Floating Bubble toggle, tone, free AI presets,
+ * live "Tes Key" validation, and in-memory translation cache clearing.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: TlpackPrefs
+    private val keyTestExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var isUpdatingUi = false
     private var pendingStartAfterOverlayGrant = false
+    private var isTestingKey = false
+    private var aiTestMessage: String? = null
+    private var aiTestIsError: Boolean = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -86,6 +94,11 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        keyTestExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun setupListeners() {
         binding.btnGrantPermission.setOnClickListener {
             when {
@@ -131,14 +144,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.optProviderInstant.setOnClickListener {
             prefs.provider = AiProviderPreset.INSTANT
+            aiTestMessage = null
             refreshUi()
         }
         binding.optProviderGroq.setOnClickListener {
             prefs.provider = AiProviderPreset.GROQ
+            aiTestMessage = null
             refreshUi()
         }
         binding.optProviderGemini.setOnClickListener {
             prefs.provider = AiProviderPreset.GEMINI
+            aiTestMessage = null
             refreshUi()
         }
 
@@ -156,11 +172,65 @@ class MainActivity : AppCompatActivity() {
             pasteApiKeyFromClipboard()
         }
 
+        binding.btnTestKey.setOnClickListener {
+            runApiKeyTest()
+        }
+
         binding.btnClearKey.setOnClickListener {
             val preset = prefs.provider
             if (preset.isAi) {
                 prefs.setApiKey(preset, "")
+                aiTestMessage = null
                 Toast.makeText(this, getString(R.string.msg_key_cleared), Toast.LENGTH_SHORT).show()
+                refreshUi()
+            }
+        }
+
+        binding.btnClearCache.setOnClickListener {
+            val cleared = TranslationEngine.clearCache()
+            Toast.makeText(
+                this,
+                getString(R.string.msg_cache_cleared, cleared),
+                Toast.LENGTH_SHORT,
+            ).show()
+            refreshUi()
+        }
+    }
+
+    private fun runApiKeyTest() {
+        val provider = prefs.provider
+        if (!provider.isAi || isTestingKey) return
+        val key = prefs.getApiKey(provider)
+        if (key.isEmpty()) {
+            aiTestIsError = true
+            aiTestMessage = getString(R.string.ai_key_empty)
+            refreshUi()
+            return
+        }
+
+        isTestingKey = true
+        aiTestIsError = false
+        aiTestMessage = getString(R.string.ai_test_running)
+        refreshUi()
+
+        val tone = prefs.tone
+        keyTestExecutor.execute {
+            val result = TranslationEngine.testProviderKey(provider, key, tone)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                isTestingKey = false
+                if (prefs.provider == provider) {
+                    if (result.isSuccess) {
+                        aiTestIsError = false
+                        aiTestMessage = getString(R.string.ai_test_ok, result.getOrThrow())
+                    } else {
+                        aiTestIsError = true
+                        aiTestMessage = getString(
+                            R.string.ai_test_fail,
+                            result.exceptionOrNull()?.message ?: "network error",
+                        )
+                    }
+                }
                 refreshUi()
             }
         }
@@ -217,6 +287,8 @@ class MainActivity : AppCompatActivity() {
 
         prefs.setApiKey(preset, cleaned)
         val masked = maskApiKey(cleaned)
+        aiTestIsError = false
+        aiTestMessage = null
         Toast.makeText(this, getString(R.string.msg_key_saved, masked), Toast.LENGTH_SHORT).show()
         refreshUi()
     }
@@ -311,6 +383,7 @@ class MainActivity : AppCompatActivity() {
                     AiProviderPreset.INSTANT -> ""
                 }
                 val savedKey = prefs.getApiKey(provider)
+                binding.btnTestKey.isEnabled = !isTestingKey && savedKey.isNotEmpty()
                 if (savedKey.isEmpty()) {
                     binding.txtAiKeyStatus.text = getString(R.string.ai_key_empty)
                     binding.txtAiKeyStatus.setTextColor(
@@ -325,9 +398,26 @@ class MainActivity : AppCompatActivity() {
                     )
                     binding.btnClearKey.visibility = View.VISIBLE
                 }
+
+                val testMsg = aiTestMessage
+                if (testMsg.isNullOrBlank()) {
+                    binding.txtAiTestStatus.visibility = View.GONE
+                } else {
+                    binding.txtAiTestStatus.visibility = View.VISIBLE
+                    binding.txtAiTestStatus.text = testMsg
+                    val colorRes = when {
+                        isTestingKey -> R.color.accent_cyan
+                        aiTestIsError -> R.color.danger_red
+                        else -> R.color.status_active_text
+                    }
+                    binding.txtAiTestStatus.setTextColor(ContextCompat.getColor(this, colorRes))
+                }
             } else {
                 binding.panelAiKey.visibility = View.GONE
             }
+
+            binding.btnClearCache.text =
+                getString(R.string.btn_clear_cache, TranslationEngine.cacheSize())
         } finally {
             isUpdatingUi = false
         }

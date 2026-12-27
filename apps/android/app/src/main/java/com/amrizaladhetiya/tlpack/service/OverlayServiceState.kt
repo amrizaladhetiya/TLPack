@@ -3,12 +3,16 @@ package com.amrizaladhetiya.tlpack.service
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * Process-local observable running state for [OverlayService] so [com.amrizaladhetiya.tlpack.MainActivity]
- * stays instantly synchronized when the user stops the bubble from the persistent notification.
+ * Process-local observable state for [OverlayService] so [com.amrizaladhetiya.tlpack.MainActivity]
+ * stays synchronized with both bubble running state and active `MediaProjection` capture consent.
  */
 object OverlayServiceState {
     @Volatile
     var isRunning: Boolean = false
+        private set
+
+    @Volatile
+    var hasCaptureConsent: Boolean = false
         private set
 
     private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
@@ -23,6 +27,19 @@ object OverlayServiceState {
 
     internal fun setRunning(running: Boolean) {
         isRunning = running
+        if (!running) {
+            hasCaptureConsent = false
+        }
+        notifyListeners()
+    }
+
+    internal fun setHasCaptureConsent(granted: Boolean) {
+        hasCaptureConsent = granted
+        notifyListeners()
+    }
+
+    private fun notifyListeners() {
+        val running = isRunning
         for (listener in listeners) {
             listener(running)
         }

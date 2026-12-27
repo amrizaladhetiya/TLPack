@@ -8,10 +8,31 @@
     android:padding="6dp">
 
     <ImageView
+        android:id="@+id/imgBubbleLogo"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/bubble_content_desc"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_tlpack_logo" />
+
+    <ImageView
+        android:id="@+id/imgBubbleClose"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/bubble_close_desc"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_close_bubble"
+        android:visibility="gone" />
+
+    <ProgressBar
+        android:id="@+id/progressBubbleScan"
+        style="?android:attr/progressBarStyleSmall"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_gravity="center"
+        android:indeterminate="true"
+        android:indeterminateTint="@color/accent_cyan"
+        android:visibility="gone" />
 
 </FrameLayout>
