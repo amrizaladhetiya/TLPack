@@ -11,6 +11,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
+import com.amrizaladhetiya.tlpack.core.BoundingBox
 import com.amrizaladhetiya.tlpack.core.LayoutRect
 import com.amrizaladhetiya.tlpack.core.OverlayLayoutEngine
 import com.amrizaladhetiya.tlpack.core.TranslatedBlock
@@ -21,9 +22,9 @@ import kotlin.math.min
  * Full-screen transparent overlay view rendering high-opacity (~93%) rounded dark translation
  * cards directly over original screen text coordinates.
  *
- * Compensates for OEM status-bar / display-cutout window offsets using `getLocationOnScreen`,
- * auto-fits crisp white typography via [StaticLayout], resolves minor vertical collisions with a
- * strict max shift cap (~7 dp), and dismisses immediately when the user taps outside the cards.
+ * Font size, padding, and corner radius scale dynamically from each scanned block's OCR line
+ * height (`avgLineH`), keeping dense zoomed-out PDFs/articles neat without overlapping adjacent
+ * paragraphs while rendering large manga bubbles and game headings big and legible.
  */
 @SuppressLint("ViewConstructor")
 class TranslationOverlayView(
@@ -36,14 +37,12 @@ class TranslationOverlayView(
         val layout: StaticLayout,
         val padX: Float,
         val padY: Float,
+        val cornerRadius: Float,
     )
 
     private val density = resources.displayMetrics.density
-    private val cornerRadius = 8f * density
-    private val padX = 8f * density
-    private val padY = 5f * density
-    private val minGapPx = 4f * density
-    private val maxShiftPx = 7f * density
+    private val minGapPx = 2.5f * density
+    private val maxShiftPx = 5.0f * density
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -53,8 +52,8 @@ class TranslationOverlayView(
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * density
-        color = Color.argb(95, 56, 189, 248)
+        strokeWidth = 0.9f * density
+        color = Color.argb(90, 56, 189, 248)
     }
 
     private val baseTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -111,11 +110,19 @@ class TranslationOverlayView(
 
         for (card in preparedCards) {
             tempRectF.set(card.rect.x, card.rect.y, card.rect.right, card.rect.bottom)
-            canvas.drawRoundRect(tempRectF, cornerRadius, cornerRadius, bgPaint)
-            canvas.drawRoundRect(tempRectF, cornerRadius, cornerRadius, borderPaint)
+            canvas.drawRoundRect(tempRectF, card.cornerRadius, card.cornerRadius, bgPaint)
+            canvas.drawRoundRect(tempRectF, card.cornerRadius, card.cornerRadius, borderPaint)
 
-            val textY = card.rect.y + ((card.rect.h - card.layout.height) * 0.5f).coerceAtLeast(card.padY * 0.5f)
+            val textY = card.rect.y + ((card.rect.h - card.layout.height) * 0.5f)
+                .coerceAtLeast(card.padY * 0.4f)
             canvas.save()
+            // Clip cleanly to the rounded box inner area so glyphs never spill onto neighboring text.
+            canvas.clipRect(
+                card.rect.x + card.padX * 0.35f,
+                card.rect.y + card.padY * 0.25f,
+                card.rect.right - card.padX * 0.35f,
+                card.rect.bottom - card.padY * 0.25f,
+            )
             canvas.translate(card.rect.x + card.padX, textY)
             card.layout.draw(canvas)
             canvas.restore()
@@ -145,99 +152,153 @@ class TranslationOverlayView(
         offsetX: Float,
         offsetY: Float,
     ) {
-        // Compute full-display scaling if capture dimensions differ slightly from display size.
         val metrics = resources.displayMetrics
         val displayW = max(canvasW + offsetX, metrics.widthPixels.toFloat())
         val displayH = max(canvasH + offsetY, metrics.heightPixels.toFloat())
         val scaleX = if (captureWidth > 0) displayW / captureWidth.toFloat() else 1f
         val scaleY = if (captureHeight > 0) displayH / captureHeight.toFloat() else 1f
 
-        val cards = ArrayList<PreparedCard>(rawBlocks.size)
-        val rects = ArrayList<LayoutRect>(rawBlocks.size)
+        val nonEmpty = rawBlocks.filter { it.translatedText.trim().isNotEmpty() }
+        if (nonEmpty.isEmpty()) {
+            preparedCards = emptyList()
+            return
+        }
 
-        for (item in rawBlocks) {
-            val text = item.translatedText.trim()
-            if (text.isEmpty()) continue
-
+        // Project all original bounding boxes into canvas coordinates first so we know the safe
+        // vertical clearance above neighboring headings/paragraphs below each block.
+        val projectedBounds = nonEmpty.map { item ->
             val orig = item.original.bounds
-            val bx = orig.x * scaleX - offsetX
-            val by = orig.y * scaleY - offsetY
-            val bw = orig.width * scaleX
-            val bh = orig.height * scaleY
+            val left = (orig.x * scaleX - offsetX).coerceIn(0f, canvasW)
+            val top = (orig.y * scaleY - offsetY).coerceIn(0f, canvasH)
+            val right = ((orig.x + orig.width) * scaleX - offsetX).coerceIn(left, canvasW)
+            val bottom = ((orig.y + orig.height) * scaleY - offsetY).coerceIn(top, canvasH)
+            BoundingBox(left, top, (right - left).coerceAtLeast(1f), (bottom - top).coerceAtLeast(1f))
+        }
+        val safeMaxBottoms = OverlayLayoutEngine.computeSafeMaxBottoms(
+            blocks = projectedBounds,
+            canvasHeight = canvasH,
+            minGapPx = minGapPx,
+        )
 
-            val origLeft = bx.coerceIn(0f, canvasW)
-            val origTop = by.coerceIn(0f, canvasH)
-            val origRight = (bx + bw).coerceIn(0f, canvasW)
-            val origBottom = (by + bh).coerceIn(0f, canvasH)
-            val origW = (origRight - origLeft).coerceAtLeast(0f)
-            val origH = (origBottom - origTop).coerceAtLeast(0f)
+        val cards = ArrayList<PreparedCard>(nonEmpty.size)
+        val rects = ArrayList<LayoutRect>(nonEmpty.size)
 
-            val minBoxW = max(48f * density, origW).coerceAtMost(canvasW)
-            val minBoxH = max(24f * density, origH).coerceAtMost(canvasH)
+        for (idx in nonEmpty.indices) {
+            val item = nonEmpty[idx]
+            val text = item.translatedText.trim()
+            val proj = projectedBounds[idx]
+            val safeMaxBottom = safeMaxBottoms[idx]
 
-            var boxW = max(bw + padX * 2f, minBoxW).coerceAtMost(canvasW)
-            var boxH = max(bh + padY * 2f, minBoxH).coerceAtMost(canvasH)
-            var boxX = (bx - padX).coerceIn(0f, (canvasW - boxW).coerceAtLeast(0f))
-            var boxY = (by - padY).coerceIn(0f, (canvasH - boxH).coerceAtLeast(0f))
+            val scaledLineHeights = item.original.lines.map { it.bounds.height * scaleY }
+            val avgLineH = OverlayLayoutEngine.representativeLineHeight(scaledLineHeights, proj.height)
+            val prop = OverlayLayoutEngine.computeProportionalMetrics(avgLineH, density)
 
-            // Guarantee 100% coverage over the original OCR bounding box.
-            if (boxX > origLeft) {
-                boxW = (boxW + (boxX - origLeft)).coerceAtMost(canvasW)
-                boxX = origLeft
+            val padX = prop.padX
+            val padY = prop.padY
+
+            val minBoxW = max(proj.width, avgLineH * 1.4f).coerceAtMost(canvasW)
+            val minBoxH = max(proj.height, avgLineH + padY * 2f).coerceAtMost(canvasH)
+
+            var boxW = max(proj.width + padX * 2f, minBoxW).coerceAtMost(canvasW)
+            var boxH = max(proj.height + padY * 2f, minBoxH).coerceAtMost(canvasH)
+            var boxX = (proj.left - padX).coerceIn(0f, (canvasW - boxW).coerceAtLeast(0f))
+            var boxY = (proj.top - padY).coerceIn(0f, (canvasH - boxH).coerceAtLeast(0f))
+
+            // Guarantee 100% coverage of the original OCR bounding box.
+            if (boxX > proj.left) {
+                boxW = (boxW + (boxX - proj.left)).coerceAtMost(canvasW)
+                boxX = proj.left
             }
-            if (boxX + boxW < origRight) {
-                boxW = (origRight - boxX).coerceAtMost(canvasW - boxX)
+            if (boxX + boxW < proj.right) {
+                boxW = (proj.right - boxX).coerceAtMost(canvasW - boxX)
             }
-            if (boxY > origTop) {
-                boxH = (boxH + (boxY - origTop)).coerceAtMost(canvasH)
-                boxY = origTop
+            if (boxY > proj.top) {
+                boxH = (boxH + (boxY - proj.top)).coerceAtMost(canvasH)
+                boxY = proj.top
             }
-            if (boxY + boxH < origBottom) {
-                boxH = (origBottom - boxY).coerceAtMost(canvasH - boxY)
-            }
-
-            val avgLineH = if (item.original.lines.isEmpty()) {
-                bh
-            } else {
-                item.original.lines.sumOf { (it.bounds.height * scaleY).toDouble() }.toFloat() /
-                    item.original.lines.size
+            if (boxY + boxH < proj.bottom) {
+                boxH = (proj.bottom - boxY).coerceAtMost(canvasH - boxY)
             }
 
-            val minFontPx = 10.5f * density
-            val maxFontPx = (avgLineH * 0.85f).coerceIn(minFontPx, 28f * density)
-            val alignment = if (item.original.lines.size >= 2 && bw > bh * 2.0f) {
+            // Never let top/bottom padding alone encroach into the next block below.
+            val maxAllowedBoxH = max(proj.height + padY, safeMaxBottom - boxY).coerceAtMost(canvasH - boxY)
+            if (boxH > maxAllowedBoxH) {
+                boxH = max(proj.height, maxAllowedBoxH)
+            }
+
+            val alignment = if (item.original.lines.size >= 2 && proj.width > proj.height * 1.8f) {
                 Layout.Alignment.ALIGN_NORMAL
             } else {
                 Layout.Alignment.ALIGN_CENTER
             }
 
-            var innerW = (boxW - padX * 2f).coerceAtLeast(24f * density)
-            var innerH = (boxH - padY * 2f).coerceAtLeast(16f * density)
-            var fitted = fitStaticLayout(text, alignment, innerW, innerH, minFontPx, maxFontPx)
+            var innerW = (boxW - padX * 2f).coerceAtLeast(16f * density)
+            var innerH = (boxH - padY * 2f).coerceAtLeast(avgLineH * 0.85f)
 
-            // Gently widen narrow single-line labels if needed so Indonesian text stays legible.
-            if (fitted.height > innerH && boxW < canvasW * 0.92f) {
-                val expandedW = min(max(boxW * 1.35f, 160f * density), canvasW * 0.92f)
+            // 1. Fit cleanly using proportional font size matching the scanned text.
+            var fitted = fitStaticLayout(
+                text = text,
+                alignment = alignment,
+                innerWidth = innerW,
+                innerHeight = innerH,
+                minFontPx = prop.minFontPx,
+                maxFontPx = prop.maxFontPx,
+            )
+
+            // 2. If a narrow single-line heading/button overflows, gently widen horizontally first
+            // rather than expanding vertically into the paragraph below.
+            if (fitted.height > innerH + 1f && item.original.lines.size <= 1 && boxW < canvasW * 0.90f) {
+                val expandedW = min(max(boxW * 1.32f, proj.width + 28f * density), canvasW * 0.90f)
                 val centerX = boxX + boxW * 0.5f
                 boxW = expandedW
                 boxX = (centerX - boxW * 0.5f).coerceIn(0f, (canvasW - boxW).coerceAtLeast(0f))
-                innerW = (boxW - padX * 2f).coerceAtLeast(24f * density)
-                fitted = fitStaticLayout(text, alignment, innerW, innerH, minFontPx, maxFontPx)
+                innerW = (boxW - padX * 2f).coerceAtLeast(16f * density)
+                fitted = fitStaticLayout(
+                    text = text,
+                    alignment = alignment,
+                    innerWidth = innerW,
+                    innerHeight = innerH,
+                    minFontPx = prop.minFontPx,
+                    maxFontPx = prop.maxFontPx,
+                )
             }
 
-            // Grow vertically only as needed to keep all wrapped text readable inside the card.
-            if (fitted.height > innerH) {
-                val neededH = (fitted.height + padY * 2f).coerceAtMost(canvasH)
-                boxH = max(boxH, neededH)
-                boxY = boxY.coerceIn(0f, (canvasH - boxH).coerceAtLeast(0f))
+            // 3. If still slightly taller than boxH, allow controlled vertical growth ONLY within
+            // the safe gap before the next block below, then shrink gently toward floorFont if needed.
+            if (fitted.height > innerH + 1f) {
+                val safeInnerH = (maxAllowedBoxH - padY * 2f).coerceAtLeast(innerH)
+                if (fitted.height <= safeInnerH + 1f) {
+                    boxH = (fitted.height + padY * 2f).coerceAtMost(maxAllowedBoxH)
+                } else {
+                    // Use the full safe height and allow shrinking down to absoluteFloorFontPx so
+                    // dense paragraphs stay completely separate without overlapping!
+                    boxH = max(boxH, maxAllowedBoxH)
+                    innerH = (boxH - padY * 2f).coerceAtLeast(avgLineH * 0.85f)
+                    fitted = fitStaticLayout(
+                        text = text,
+                        alignment = alignment,
+                        innerWidth = innerW,
+                        innerHeight = innerH,
+                        minFontPx = prop.absoluteFloorFontPx,
+                        maxFontPx = prop.minFontPx,
+                    )
+                }
             }
 
             val rect = LayoutRect(x = boxX, y = boxY, w = boxW, h = boxH, originalY = boxY)
             rects.add(rect)
-            cards.add(PreparedCard(rect = rect, layout = fitted, padX = padX, padY = padY))
+            cards.add(
+                PreparedCard(
+                    rect = rect,
+                    layout = fitted,
+                    padX = padX,
+                    padY = padY,
+                    cornerRadius = prop.cornerRadius,
+                ),
+            )
         }
 
-        // Strict vertical collision resolution (capped at ~7 dp so boxes never domino-cascade).
+        // Strict vertical collision resolution with small cap (~5 dp) for final polish.
         OverlayLayoutEngine.resolveVerticalCollisions(
             rects = rects,
             canvasHeight = canvasH,
@@ -257,15 +318,16 @@ class TranslationOverlayView(
         maxFontPx: Float,
     ): StaticLayout {
         val widthInt = innerWidth.toInt().coerceAtLeast(16)
-        var lo = minFontPx
-        var hi = max(minFontPx, maxFontPx)
-        var bestLayout = buildLayout(text, alignment, widthInt, minFontPx)
+        val safeMin = minFontPx.coerceAtLeast(3.2f * density)
+        val safeMax = max(safeMin, maxFontPx)
+        var lo = safeMin
+        var hi = safeMax
+        var bestLayout = buildLayout(text, alignment, widthInt, safeMin)
 
-        // Binary search the largest font size that fits cleanly inside innerHeight.
-        repeat(7) {
+        repeat(8) {
             val mid = (lo + hi) * 0.5f
             val candidate = buildLayout(text, alignment, widthInt, mid)
-            if (candidate.height <= innerHeight + 2f) {
+            if (candidate.height <= innerHeight + 1.5f) {
                 bestLayout = candidate
                 lo = mid
             } else {
@@ -288,7 +350,7 @@ class TranslationOverlayView(
             .obtain(text, 0, text.length, paint, widthPx)
             .setAlignment(alignment)
             .setIncludePad(false)
-            .setLineSpacing(1.5f * density, 1.05f)
+            .setLineSpacing(0f, 1.04f)
             .build()
     }
 }

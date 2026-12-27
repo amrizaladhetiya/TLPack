@@ -220,4 +220,33 @@ class TlpackCoreTest {
             )
         }
     }
+
+    @Test
+    fun proportionalFontAndPaddingScaleWithScannedLineHeight() {
+        val density = 3.0f
+
+        // Tiny zoomed-out PDF text (~20px tall on 1080x2400 phone): must stay small & compact!
+        val tiny = OverlayLayoutEngine.computeProportionalMetrics(20f, density)
+        assertTrue("Tiny PDF maxFont too large: ${tiny.maxFontPx}", tiny.maxFontPx in 14f..18f)
+        assertTrue("Tiny PDF minFont too large: ${tiny.minFontPx}", tiny.minFontPx <= 14f)
+        assertTrue("Tiny PDF padY too large: ${tiny.padY}", tiny.padY <= 6f)
+
+        // Medium manga/web article text (~45px tall): comfortable medium size.
+        val medium = OverlayLayoutEngine.computeProportionalMetrics(45f, density)
+        assertTrue(medium.maxFontPx > tiny.maxFontPx * 1.8f)
+        assertTrue(medium.maxFontPx in 34f..42f)
+
+        // Large game title / big heading (~90px tall): automatically scales big!
+        val large = OverlayLayoutEngine.computeProportionalMetrics(90f, density)
+        assertTrue(large.maxFontPx > medium.maxFontPx * 1.6f)
+
+        // Safe max bottoms prevent paragraph 1 from overlapping heading 2 right below it.
+        val blocks = listOf(
+            BoundingBox(40f, 100f, 900f, 60f), // bottom = 160
+            BoundingBox(200f, 185f, 400f, 24f), // top = 185 (25px gap)
+        )
+        val maxBottoms = OverlayLayoutEngine.computeSafeMaxBottoms(blocks, 2400f, minGapPx = 6f)
+        assertEquals(179f, maxBottoms[0], 0.1f)
+        assertEquals(2400f, maxBottoms[1], 0.1f)
+    }
 }
