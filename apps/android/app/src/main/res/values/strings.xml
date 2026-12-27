@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TLPack</string>
-    <string name="header_subtitle">Inggris → Indonesia • Android v1.0</string>
+    <string name="header_subtitle">Inggris → Indonesia • Android v1.1</string>
     <string name="status_active">AKTIF</string>
     <string name="status_idle">DIJEDA</string>
 
@@ -89,4 +89,15 @@
     <string name="bubble_content_desc">Tombol melayang TLPack</string>
     <string name="bubble_close_desc">Tutup overlay terjemahan</string>
     <string name="bubble_ready_toast">TLPack siap scan!</string>
+
+    <string name="update_checking">Mengecek pembaruan TLPack…</string>
+    <string name="update_up_to_date">TLPack v%1$s sudah versi terbaru!</string>
+    <string name="update_available_title">Update Tersedia: v%1$s (%2$s)</string>
+    <string name="update_available_title_nosize">Update Tersedia: v%1$s</string>
+    <string name="update_downloading">Mengunduh update v%1$s… %2$d%%</string>
+    <string name="update_verifying">Memverifikasi SHA-256 &amp; membuka pemasang…</string>
+    <string name="update_error">Gagal cek/unduh update: %1$s</string>
+    <string name="btn_update_now">Unduh &amp; Pasang Update</string>
+    <string name="btn_check_update">Cek Update (v%1$s)</string>
+    <string name="msg_install_perm_required">Aktifkan \"Izinkan dari sumber ini\" agar TLPack dapat memasang pembaruan otomatis.</string>
 </resources>

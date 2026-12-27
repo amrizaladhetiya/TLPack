@@ -3,6 +3,7 @@ pub mod layout;
 pub mod manga;
 pub mod slang;
 pub mod translator;
+pub mod updater;
 
 pub use geometry::BoundingBox;
 pub use layout::{
@@ -22,4 +23,8 @@ pub use translator::{
     is_cjk_letter, is_effectively_unchanged, is_hardware_hud_metric, mask_api_key,
     naturalize_indonesian_translation, normalize_cache_text, pack_delimited_batches,
     preprocess_ocr_text_for_translation, should_translate_text, split_delimited_batch,
+};
+pub use updater::{
+    ReleaseInfo, SemVer, WindowsDistKind, parse_latest_windows_release, parse_sha256_for_asset,
+    sha256_hex,
 };

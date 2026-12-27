@@ -1,14 +1,18 @@
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 use std::ptr;
 
 use windows::Win32::Foundation::GetLastError;
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -55,6 +59,158 @@ impl WinHttpClient {
                 .map_err(|e| format!("WinHttpSetTimeouts failed: {e}"))?;
         }
         Ok(Self { session })
+    }
+
+    pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, String> {
+        self.request("GET", url, headers, None)
+    }
+
+    pub fn download_to_file<F>(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        dest: &Path,
+        max_bytes: u64,
+        mut on_progress: F,
+    ) -> Result<u64, String>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        let parsed = ParsedUrl::parse(url)?;
+        let host_w = HSTRING::from(parsed.host.as_str());
+        let method_w = HSTRING::from("GET");
+        let path_w = HSTRING::from(parsed.path_and_query.as_str());
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create download dir {}: {e}", parent.display()))?;
+        }
+        let mut out_file = File::create(dest)
+            .map_err(|e| format!("failed to create download file {}: {e}", dest.display()))?;
+
+        // SAFETY: Standard synchronous WinHTTP GET stream with RAII handles.
+        unsafe {
+            let hconnect = WinHttpConnect(self.session.0, &host_w, parsed.port, 0);
+            if hconnect.is_null() {
+                return Err(format!(
+                    "WinHttpConnect({}) failed: {:?}",
+                    parsed.host,
+                    GetLastError()
+                ));
+            }
+            let connect_guard = WinHttpHandle(hconnect);
+
+            let flags = if parsed.is_https {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
+
+            let hrequest = WinHttpOpenRequest(
+                connect_guard.0,
+                &method_w,
+                &path_w,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                ptr::null(),
+                flags,
+            );
+            if hrequest.is_null() {
+                return Err(format!("WinHttpOpenRequest failed: {:?}", GetLastError()));
+            }
+            let request_guard = WinHttpHandle(hrequest);
+
+            for (name, value) in headers {
+                let header_line = format!("{name}: {value}\r\n");
+                let wide: Vec<u16> = header_line.encode_utf16().collect();
+                WinHttpAddRequestHeaders(
+                    request_guard.0,
+                    &wide,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                )
+                .map_err(|e| format!("WinHttpAddRequestHeaders('{name}') failed: {e}"))?;
+            }
+
+            WinHttpSendRequest(request_guard.0, None, None, 0, 0, 0)
+                .map_err(|e| format!("WinHttpSendRequest({}) failed: {e}", parsed.host))?;
+
+            WinHttpReceiveResponse(request_guard.0, ptr::null_mut())
+                .map_err(|e| format!("WinHttpReceiveResponse({}) failed: {e}", parsed.host))?;
+
+            let mut status_code: u32 = 0;
+            let mut status_len: u32 = size_of::<u32>() as u32;
+            let mut header_idx: u32 = 0;
+            WinHttpQueryHeaders(
+                request_guard.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status_code as *mut u32 as *mut c_void),
+                &mut status_len,
+                &mut header_idx,
+            )
+            .map_err(|e| format!("WinHttpQueryHeaders(STATUS_CODE) failed: {e}"))?;
+
+            if !(200..300).contains(&status_code) {
+                return Err(format!("download failed with HTTP {status_code}"));
+            }
+
+            let mut content_len: u32 = 0;
+            let mut cl_size: u32 = size_of::<u32>() as u32;
+            let mut cl_idx: u32 = 0;
+            let total_opt = if WinHttpQueryHeaders(
+                request_guard.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut content_len as *mut u32 as *mut c_void),
+                &mut cl_size,
+                &mut cl_idx,
+            )
+            .is_ok()
+                && content_len > 0
+            {
+                Some(u64::from(content_len))
+            } else {
+                None
+            };
+
+            let mut downloaded: u64 = 0;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let mut available: u32 = 0;
+                WinHttpQueryDataAvailable(request_guard.0, &mut available)
+                    .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
+                if available == 0 {
+                    break;
+                }
+
+                let to_read = (available as usize).min(buf.len()) as u32;
+                let mut read_now: u32 = 0;
+                WinHttpReadData(
+                    request_guard.0,
+                    buf.as_mut_ptr() as *mut c_void,
+                    to_read,
+                    &mut read_now,
+                )
+                .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
+                if read_now == 0 {
+                    break;
+                }
+
+                downloaded = downloaded.saturating_add(u64::from(read_now));
+                if downloaded > max_bytes {
+                    return Err(format!("download exceeded {} MiB safety limit", max_bytes / (1024 * 1024)));
+                }
+                out_file
+                    .write_all(&buf[..read_now as usize])
+                    .map_err(|e| format!("failed writing update file: {e}"))?;
+                on_progress(downloaded, total_opt);
+            }
+
+            out_file
+                .flush()
+                .map_err(|e| format!("failed flushing update file: {e}"))?;
+            Ok(downloaded)
+        }
     }
 
     pub fn post_form(

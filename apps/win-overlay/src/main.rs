@@ -15,6 +15,7 @@ mod startup;
 mod system_ui;
 mod translator;
 mod tray;
+mod updater;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -25,9 +26,9 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tlpack_core::{
     AiProviderPreset, AutoMangaWatch, BatchCacheStats, BoundingBox, DEFAULT_THUMB_WIDTH,
-    MangaAction, OcrWord, SourceLanguage, TextBlock, TextLine, ThumbRegion, TranslationTone,
-    crop_rgba_region, downsample_rgba_to_grayscale, map_boxes_to_thumb_regions, mask_api_key,
-    merge_words_into_blocks_for_language,
+    MangaAction, OcrWord, ReleaseInfo, SourceLanguage, TextBlock, TextLine, ThumbRegion,
+    TranslationTone, crop_rgba_region, downsample_rgba_to_grayscale, map_boxes_to_thumb_regions,
+    mask_api_key, merge_words_into_blocks_for_language,
 };
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -47,6 +48,7 @@ use crate::capture::{CapturedScreen, MonitorGeometry};
 use crate::config::AppConfig;
 use crate::dashboard::{
     AiStatusMessage, DashboardAction, DashboardRenderer, DashboardSnapshot, DashboardWindow,
+    UpdateBannerState,
 };
 use crate::ocr::OcrInitError;
 use crate::overlay::{
@@ -78,9 +80,22 @@ enum AppEvent {
     TrayToneSelected(TranslationTone),
     TrayProviderSelected(AiProviderPreset),
     TrayClearCache,
+    TrayCheckForUpdates,
     TrayStartupToggled,
     EscapeHotkey,
     MangaHideOverlay,
+    UpdateCheckFinished {
+        manual: bool,
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    UpdateDownloadProgress {
+        version: String,
+        percent: u8,
+    },
+    UpdateInstallResult {
+        version: String,
+        result: Result<(), String>,
+    },
     ApiKeyTestFinished {
         provider: AiProviderPreset,
         result: Result<String, String>,
@@ -592,6 +607,7 @@ fn run(start_in_background: bool) -> Result<(), String> {
     let provider_groq_id = tray_handle.provider_groq_id.clone();
     let provider_gemini_id = tray_handle.provider_gemini_id.clone();
     let clear_cache_id = tray_handle.clear_cache_id.clone();
+    let check_update_id = tray_handle.check_update_id.clone();
     let startup_menu_id = tray_handle.startup_menu_id.clone();
     let exit_menu_id = tray_handle.exit_menu_id.clone();
 
@@ -674,6 +690,10 @@ fn run(start_in_background: bool) -> Result<(), String> {
                 log_info!("Tray menu clicked: Hapus Cache Terjemahan");
                 let _ = event_tx.send(AppEvent::TrayClearCache);
                 waker.wake();
+            } else if event.id == check_update_id {
+                log_info!("Tray menu clicked: Cek Update");
+                let _ = event_tx.send(AppEvent::TrayCheckForUpdates);
+                waker.wake();
             } else if event.id == startup_menu_id {
                 log_info!("Tray menu clicked: Run at Windows Startup");
                 let _ = event_tx.send(AppEvent::TrayStartupToggled);
@@ -720,6 +740,8 @@ fn run(start_in_background: bool) -> Result<(), String> {
         auto_manga_enabled: initial_auto_manga,
         app_config,
         ai_status: AiStatusMessage::None,
+        update_state: UpdateBannerState::Idle,
+        available_update: None,
         cache_entries: 0,
         startup_enabled: initial_startup,
         overlay_source_hwnd: 0,
@@ -743,6 +765,7 @@ fn run(start_in_background: bool) -> Result<(), String> {
         manga_registered,
         esc_registered: false,
         worker_tx,
+        event_tx: event_tx.clone(),
         region_tx,
         waker,
         manga_controller: manga_controller.clone(),
@@ -750,7 +773,8 @@ fn run(start_in_background: bool) -> Result<(), String> {
     };
 
     log_info!(
-        "TLPack v1.0 ready (EN->ID | provider={}, tone={}, startup={}, background={}, hotkeys=[T:{}, M:{}, Region:{}], ocr_packs={:?}).",
+        "TLPack v{} ready (EN->ID | provider={}, tone={}, startup={}, background={}, hotkeys=[T:{}, M:{}, Region:{}], ocr_packs={:?}).",
+        env!("CARGO_PKG_VERSION"),
         state.app_config.translate.provider.as_str(),
         state.app_config.translate.tone.as_str(),
         initial_startup,
@@ -764,6 +788,9 @@ fn run(start_in_background: bool) -> Result<(), String> {
     if !start_in_background {
         state.open_dashboard();
     }
+
+    // Perform a lightweight silent background update check (~2 KB JSON) shortly after startup.
+    state.spawn_update_check(false);
 
     // Zero-polling native Win32 message loop (0% CPU at idle).
     let mut msg = MSG::default();
@@ -840,6 +867,8 @@ struct AppState {
     auto_manga_enabled: bool,
     app_config: AppConfig,
     ai_status: AiStatusMessage,
+    update_state: UpdateBannerState,
+    available_update: Option<ReleaseInfo>,
     cache_entries: usize,
     startup_enabled: bool,
     overlay_source_hwnd: isize,
@@ -863,6 +892,7 @@ struct AppState {
     manga_registered: bool,
     esc_registered: bool,
     worker_tx: mpsc::Sender<WorkerCommand>,
+    event_tx: mpsc::Sender<AppEvent>,
     region_tx: mpsc::Sender<RegionSelectResult>,
     waker: LoopWaker,
     manga_controller: AutoMangaController,
@@ -886,6 +916,7 @@ impl AppState {
             active_api_key: self.app_config.api_key_for(provider).to_string(),
             active_model: self.app_config.model_for(provider).to_string(),
             ai_status: self.ai_status.clone(),
+            update_state: self.update_state.clone(),
             cache_entries: self.cache_entries,
             startup_enabled: self.startup_enabled,
             region_hotkey_label: self.region_hotkey_label(),
@@ -1375,6 +1406,8 @@ impl AppState {
                 let _ = self.worker_tx.send(WorkerCommand::ClearCache);
             }
             DashboardAction::ToggleStartup => self.toggle_startup(),
+            DashboardAction::CheckForUpdates => self.spawn_update_check(true),
+            DashboardAction::InstallUpdate => self.start_install_update(),
             DashboardAction::ClosedToTray => {
                 self.dashboard.hide();
                 log_info!("Dashboard hidden to System Tray (UI buffers freed).");
@@ -1422,7 +1455,75 @@ impl AppState {
             AppEvent::TrayClearCache => {
                 let _ = self.worker_tx.send(WorkerCommand::ClearCache);
             }
+            AppEvent::TrayCheckForUpdates => {
+                self.open_dashboard();
+                self.spawn_update_check(true);
+            }
             AppEvent::TrayStartupToggled => self.toggle_startup(),
+            AppEvent::UpdateCheckFinished { manual, result } => match result {
+                Ok(Some(info)) => {
+                    log_info!(
+                        "Update available: {} -> {} ({}, {})",
+                        env!("CARGO_PKG_VERSION"),
+                        info.tag_name,
+                        info.asset_name,
+                        info.size_mb_label()
+                    );
+                    self.available_update = Some(info.clone());
+                    self.update_state = UpdateBannerState::Available(info.clone());
+                    self.refresh_dashboard();
+                    if !self.dashboard.is_visible() {
+                        self.send_toast_if_idle(
+                            &format!(
+                                "Update TLPack v{} tersedia — klik tray untuk pasang",
+                                info.version.display_string()
+                            ),
+                            ToastTone::Info,
+                            WARNING_TOAST_DURATION_MS,
+                        );
+                    }
+                }
+                Ok(None) => {
+                    log_info!(
+                        "Update check complete: TLPack v{} is up to date.",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    self.available_update = None;
+                    if manual {
+                        self.update_state = UpdateBannerState::UpToDate;
+                        self.refresh_dashboard();
+                    }
+                }
+                Err(err) => {
+                    log_warn!("Update check failed (manual={manual}): {err}");
+                    if manual {
+                        self.update_state = UpdateBannerState::Error(truncate_toast_error(&err));
+                        self.refresh_dashboard();
+                    }
+                }
+            },
+            AppEvent::UpdateDownloadProgress { version, percent } => {
+                self.update_state = if percent >= 100 {
+                    UpdateBannerState::Installing { version }
+                } else {
+                    UpdateBannerState::Downloading { version, percent }
+                };
+                self.refresh_dashboard();
+            }
+            AppEvent::UpdateInstallResult { version, result } => match result {
+                Ok(()) => {
+                    log_info!("Update v{version} launched cleanly — exiting current TLPack instance.");
+                    self.hide_overlay_and_release();
+                    self.dashboard.hide();
+                    post_quit(self.main_thread_id);
+                    return true;
+                }
+                Err(err) => {
+                    log_error!("Update v{version} install failed: {err}");
+                    self.update_state = UpdateBannerState::Error(truncate_toast_error(&err));
+                    self.refresh_dashboard();
+                }
+            },
             AppEvent::EscapeHotkey => {
                 if self.mode == OverlayMode::Visible {
                     self.hide_overlay_and_release();
@@ -1738,6 +1839,73 @@ impl AppState {
                 log_info!("Pipeline already in progress; ignoring duplicate {source} trigger.");
             }
         }
+    }
+
+    fn spawn_update_check(&mut self, manual: bool) {
+        if matches!(
+            self.update_state,
+            UpdateBannerState::Checking
+                | UpdateBannerState::Downloading { .. }
+                | UpdateBannerState::Installing { .. }
+        ) {
+            return;
+        }
+        if manual {
+            self.update_state = UpdateBannerState::Checking;
+            self.refresh_dashboard();
+        }
+        let tx = self.event_tx.clone();
+        let waker = self.waker.clone();
+        let _ = thread::Builder::new()
+            .name("tlpack-update-check".to_string())
+            .spawn(move || {
+                if !manual {
+                    thread::sleep(Duration::from_secs(3));
+                }
+                let result = updater::check_for_update();
+                let _ = tx.send(AppEvent::UpdateCheckFinished { manual, result });
+                waker.wake();
+            });
+    }
+
+    fn start_install_update(&mut self) {
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        if matches!(
+            self.update_state,
+            UpdateBannerState::Downloading { .. } | UpdateBannerState::Installing { .. }
+        ) {
+            return;
+        }
+        let version = info.version.display_string();
+        self.update_state = UpdateBannerState::Downloading {
+            version: version.clone(),
+            percent: 0,
+        };
+        self.refresh_dashboard();
+
+        let tx = self.event_tx.clone();
+        let waker = self.waker.clone();
+        let _ = thread::Builder::new()
+            .name("tlpack-update-download".to_string())
+            .spawn(move || {
+                let v_prog = version.clone();
+                let tx_prog = tx.clone();
+                let waker_prog = waker.clone();
+                let res = updater::download_and_launch_update(&info, move |percent| {
+                    let _ = tx_prog.send(AppEvent::UpdateDownloadProgress {
+                        version: v_prog.clone(),
+                        percent,
+                    });
+                    waker_prog.wake();
+                });
+                let _ = tx.send(AppEvent::UpdateInstallResult {
+                    version,
+                    result: res,
+                });
+                waker.wake();
+            });
     }
 
     fn hide_overlay_and_release(&mut self) {
@@ -2550,6 +2718,7 @@ fn run_self_test() -> Result<(), String> {
         active_api_key: String::new(),
         active_model: "google-gtx".to_string(),
         ai_status: AiStatusMessage::None,
+        update_state: UpdateBannerState::Idle,
         cache_entries: 0,
         startup_enabled: startup::is_startup_enabled(),
         region_hotkey_label: region_hk_label,

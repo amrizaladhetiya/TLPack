@@ -6,7 +6,7 @@ use cosmic_text::{
     Wrap, fontdb,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
-use tlpack_core::{AiProviderPreset, TranslationTone, mask_api_key};
+use tlpack_core::{AiProviderPreset, ReleaseInfo, TranslationTone, mask_api_key};
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
@@ -41,6 +41,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const LOGICAL_WIDTH: f32 = 500.0;
 const LOGICAL_HEIGHT_INSTANT: f32 = 556.0;
 const LOGICAL_HEIGHT_AI: f32 = 648.0;
+const UPDATE_BANNER_EXTRA_H: f32 = 68.0;
 
 /// Interactive UI actions emitted by the streamlined EN -> ID Dark Mode Dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +57,27 @@ pub enum DashboardAction {
     TestApiKey,
     ClearCache,
     ToggleStartup,
+    CheckForUpdates,
+    InstallUpdate,
     ClosedToTray,
+}
+
+/// Live status for the built-in GitHub Releases auto-updater banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateBannerState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(ReleaseInfo),
+    Downloading { version: String, percent: u8 },
+    Installing { version: String },
+    Error(String),
+}
+
+impl UpdateBannerState {
+    pub fn shows_banner(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
 }
 
 /// Visual status tone for inline feedback inside the AI key panel.
@@ -78,6 +99,7 @@ pub struct DashboardSnapshot {
     pub active_api_key: String,
     pub active_model: String,
     pub ai_status: AiStatusMessage,
+    pub update_state: UpdateBannerState,
     pub cache_entries: usize,
     pub startup_enabled: bool,
     pub region_hotkey_label: &'static str,
@@ -89,10 +111,15 @@ impl DashboardSnapshot {
     }
 
     pub fn logical_height(&self) -> f32 {
-        if self.shows_ai_panel() {
+        let base = if self.shows_ai_panel() {
             LOGICAL_HEIGHT_AI
         } else {
             LOGICAL_HEIGHT_INSTANT
+        };
+        if self.update_state.shows_banner() {
+            base + UPDATE_BANNER_EXTRA_H
+        } else {
+            base
         }
     }
 }
@@ -193,10 +220,68 @@ impl DashboardRenderer {
             [148, 163, 184],
         );
 
-        let pill_w = 88.0 * s;
+        let pill_w = 82.0 * s;
         let pill_h = 24.0 * s;
         let pill_x = pad + content_w - pill_w;
         let pill_y = y + 5.0 * s;
+
+        // Compact "Cek Update" button tucked cleanly to the left of the status pill.
+        let upd_btn_w = 82.0 * s;
+        let upd_btn_x = pill_x - upd_btn_w - 6.0 * s;
+        let upd_busy = matches!(
+            state.update_state,
+            UpdateBannerState::Checking
+                | UpdateBannerState::Downloading { .. }
+                | UpdateBannerState::Installing { .. }
+        );
+        let upd_hover = hovered == Some(DashboardAction::CheckForUpdates) && !upd_busy;
+        draw_styled_rounded_rect(
+            &mut pixmap,
+            upd_btn_x,
+            pill_y,
+            upd_btn_w,
+            pill_h,
+            pill_h * 0.5,
+            if upd_hover {
+                Color::from_rgba8(30, 41, 59, 255)
+            } else {
+                Color::from_rgba8(17, 24, 39, 255)
+            },
+            if upd_hover {
+                Color::from_rgba8(56, 189, 248, 220)
+            } else {
+                Color::from_rgba8(51, 65, 85, 220)
+            },
+            1.0 * s,
+        );
+        self.draw_text_centered(
+            &mut pixmap,
+            if matches!(state.update_state, UpdateBannerState::Checking) {
+                "Mengecek..."
+            } else {
+                "Cek Update"
+            },
+            upd_btn_x,
+            pill_y,
+            upd_btn_w,
+            pill_h,
+            10.2 * s,
+            Weight::SEMIBOLD,
+            if upd_busy {
+                [100, 116, 139]
+            } else {
+                [125, 211, 252]
+            },
+        );
+        hits.push(HitRegion {
+            x: upd_btn_x,
+            y: pill_y,
+            w: upd_btn_w,
+            h: pill_h,
+            action: DashboardAction::CheckForUpdates,
+            enabled: !upd_busy,
+        });
+
         let (pill_bg, pill_border, dot_color, pill_label, pill_txt) = if state.master_enabled {
             (
                 Color::from_rgba8(6, 78, 59, 170),
@@ -244,6 +329,155 @@ impl DashboardRenderer {
         );
 
         y += badge_sz + 12.0 * s;
+
+        // ---------------------------------------------------------------------
+        // 1b. Optional In-App Auto-Updater Banner
+        // ---------------------------------------------------------------------
+        if state.update_state.shows_banner() {
+            let banner_h = 58.0 * s;
+            let (bg, border, title, sub, btn_spec) = match &state.update_state {
+                UpdateBannerState::Idle => unreachable!(),
+                UpdateBannerState::Checking => (
+                    Color::from_rgba8(14, 42, 62, 255),
+                    Color::from_rgba8(56, 189, 248, 200),
+                    "Mengecek pembaruan TLPack...".to_string(),
+                    "Menghubungi GitHub Releases (~2 KB)...".to_string(),
+                    None,
+                ),
+                UpdateBannerState::UpToDate => (
+                    Color::from_rgba8(6, 62, 49, 255),
+                    Color::from_rgba8(16, 185, 129, 200),
+                    format!("TLPack v{} sudah versi terbaru!", env!("CARGO_PKG_VERSION")),
+                    "Semua fitur & perbaikan terbaru sudah terpasang.".to_string(),
+                    None,
+                ),
+                UpdateBannerState::Available(info) => {
+                    let size_lbl = info.size_mb_label();
+                    let title = if size_lbl.is_empty() {
+                        format!("Update Tersedia: v{}", info.version.display_string())
+                    } else {
+                        format!(
+                            "Update Tersedia: v{} ({size_lbl})",
+                            info.version.display_string()
+                        )
+                    };
+                    (
+                        Color::from_rgba8(12, 54, 78, 255),
+                        Color::from_rgba8(56, 189, 248, 240),
+                        title,
+                        info.notes_summary.clone(),
+                        Some(("Unduh & Pasang", DashboardAction::InstallUpdate, true)),
+                    )
+                }
+                UpdateBannerState::Downloading { version, percent } => (
+                    Color::from_rgba8(12, 54, 78, 255),
+                    Color::from_rgba8(56, 189, 248, 240),
+                    format!("Mengunduh TLPack v{version}... {percent}%"),
+                    "Mohon tunggu — verifikasi SHA-256 otomatis setelah selesai.".to_string(),
+                    None,
+                ),
+                UpdateBannerState::Installing { version } => (
+                    Color::from_rgba8(6, 78, 59, 255),
+                    Color::from_rgba8(52, 211, 153, 240),
+                    format!("Memasang TLPack v{version}..."),
+                    "TLPack akan tertutup sejenak lalu terbuka ulang otomatis.".to_string(),
+                    None,
+                ),
+                UpdateBannerState::Error(err) => (
+                    Color::from_rgba8(69, 20, 26, 255),
+                    Color::from_rgba8(248, 113, 113, 220),
+                    "Gagal cek / pasang pembaruan".to_string(),
+                    err.clone(),
+                    Some(("Coba Lagi", DashboardAction::CheckForUpdates, false)),
+                ),
+            };
+
+            draw_styled_rounded_rect(
+                &mut pixmap,
+                pad,
+                y,
+                content_w,
+                banner_h,
+                11.0 * s,
+                bg,
+                border,
+                1.0 * s,
+            );
+
+            let btn_w = if btn_spec.is_some() { 116.0 * s } else { 0.0 };
+            let text_w = content_w - 28.0 * s - if btn_spec.is_some() { btn_w + 10.0 * s } else { 0.0 };
+            self.draw_text(
+                &mut pixmap,
+                &title,
+                pad + 14.0 * s,
+                y + 10.0 * s,
+                text_w,
+                12.5 * s,
+                Weight::BOLD,
+                [248, 250, 252],
+            );
+            self.draw_text(
+                &mut pixmap,
+                &sub,
+                pad + 14.0 * s,
+                y + 29.0 * s,
+                text_w,
+                10.3 * s,
+                Weight::NORMAL,
+                [203, 213, 225],
+            );
+
+            if let UpdateBannerState::Downloading { percent, .. } = &state.update_state {
+                let bar_x = pad + 14.0 * s;
+                let bar_y = y + banner_h - 9.0 * s;
+                let bar_w = content_w - 28.0 * s;
+                let bar_h = 4.0 * s;
+                draw_styled_rounded_rect(
+                    &mut pixmap,
+                    bar_x,
+                    bar_y,
+                    bar_w,
+                    bar_h,
+                    2.0 * s,
+                    Color::from_rgba8(15, 23, 42, 220),
+                    Color::from_rgba8(0, 0, 0, 0),
+                    0.0,
+                );
+                let fill_w = (bar_w * (f32::from(*percent) / 100.0)).max(4.0 * s);
+                draw_styled_rounded_rect(
+                    &mut pixmap,
+                    bar_x,
+                    bar_y,
+                    fill_w,
+                    bar_h,
+                    2.0 * s,
+                    Color::from_rgba8(56, 189, 248, 255),
+                    Color::from_rgba8(0, 0, 0, 0),
+                    0.0,
+                );
+            }
+
+            if let Some((btn_label, btn_action, primary)) = btn_spec {
+                let bx = pad + content_w - 14.0 * s - btn_w;
+                let by = y + (banner_h - 30.0 * s) * 0.5;
+                self.draw_button(
+                    &mut pixmap,
+                    &mut hits,
+                    bx,
+                    by,
+                    btn_w,
+                    30.0 * s,
+                    btn_label,
+                    btn_action,
+                    primary,
+                    true,
+                    hovered,
+                    s,
+                );
+            }
+
+            y += banner_h + 10.0 * s;
+        }
 
         // ---------------------------------------------------------------------
         // 2. Card 1: Kontrol Utama (Master + Auto Manga + Scan Layar / Area)
@@ -1482,6 +1716,7 @@ mod tests {
             active_api_key: String::new(),
             active_model: "google-gtx".to_string(),
             ai_status: AiStatusMessage::None,
+            update_state: UpdateBannerState::Idle,
             cache_entries: 12,
             startup_enabled: false,
             region_hotkey_label: "Alt+Q",
@@ -1509,7 +1744,7 @@ mod tests {
             active_api_key: "gsk_sample_1234567890".to_string(),
             active_model: "llama-3.3-70b-versatile".to_string(),
             ai_status: AiStatusMessage::Success("✓ Key valid!".to_string()),
-            ..instant_snap
+            ..instant_snap.clone()
         };
         let frame_groq = renderer
             .render(&groq_snap, 1.0, Some(DashboardAction::TestApiKey))

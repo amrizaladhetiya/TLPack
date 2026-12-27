@@ -18,6 +18,7 @@ pub struct TrayHandle {
     pub provider_groq_id: MenuId,
     pub provider_gemini_id: MenuId,
     pub clear_cache_id: MenuId,
+    pub check_update_id: MenuId,
     pub startup_menu_id: MenuId,
     pub exit_menu_id: MenuId,
     auto_manga_item: CheckMenuItem,
@@ -144,6 +145,13 @@ pub fn create_tray(
     let startup_item = CheckMenuItem::new("Run at Windows Startup", true, startup_enabled, None);
     let startup_menu_id = startup_item.id().clone();
 
+    let check_update_item = MenuItem::new(
+        concat!("Cek Update (v", env!("CARGO_PKG_VERSION"), ")"),
+        true,
+        None,
+    );
+    let check_update_id = check_update_item.id().clone();
+
     let sep4 = PredefinedMenuItem::separator();
 
     let exit_item = MenuItem::new("Exit", true, None);
@@ -181,6 +189,8 @@ pub fn create_tray(
         .map_err(|e| format!("failed to append tray separator: {e}"))?;
     menu.append(&startup_item)
         .map_err(|e| format!("failed to append tray startup item: {e}"))?;
+    menu.append(&check_update_item)
+        .map_err(|e| format!("failed to append tray check update item: {e}"))?;
     menu.append(&sep4)
         .map_err(|e| format!("failed to append tray separator: {e}"))?;
     menu.append(&exit_item)
@@ -210,6 +220,7 @@ pub fn create_tray(
         provider_groq_id,
         provider_gemini_id,
         clear_cache_id,
+        check_update_id,
         startup_menu_id,
         exit_menu_id,
         auto_manga_item,

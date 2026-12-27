@@ -7,3 +7,4 @@ rust-version.workspace = true
 description = "Platform-agnostic geometry, OCR text-block layout merging, and translator abstractions for TLPack."
 
 [dependencies]
+serde_json.workspace = true

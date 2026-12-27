@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.amrizaladhetiya.tlpack.core.AndroidReleaseInfo
 import com.amrizaladhetiya.tlpack.data.TlpackPrefs
 import com.amrizaladhetiya.tlpack.databinding.ActivityMainBinding
 import com.amrizaladhetiya.tlpack.model.AiProviderPreset
@@ -23,6 +24,8 @@ import com.amrizaladhetiya.tlpack.model.sanitizeClipboardApiKey
 import com.amrizaladhetiya.tlpack.service.OverlayService
 import com.amrizaladhetiya.tlpack.service.OverlayServiceState
 import com.amrizaladhetiya.tlpack.translate.TranslationEngine
+import com.amrizaladhetiya.tlpack.update.AndroidUpdater
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -32,16 +35,30 @@ import java.util.concurrent.Executors
  * live "Tes Key" validation, and in-memory translation cache clearing.
  */
 class MainActivity : AppCompatActivity() {
+    private sealed class UpdateUiState {
+        data object Idle : UpdateUiState()
+        data object Checking : UpdateUiState()
+        data object UpToDate : UpdateUiState()
+        data class Available(val info: AndroidReleaseInfo) : UpdateUiState()
+        data class Downloading(val info: AndroidReleaseInfo, val percent: Int) : UpdateUiState()
+        data class Error(val message: String) : UpdateUiState()
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: TlpackPrefs
     private val keyTestExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val updateExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var isUpdatingUi = false
     private var pendingStartAfterOverlayGrant = false
     private var pendingAutoMangaAfterOverlayGrant = false
+    private var pendingUpdateInstallAfterPerm = false
+    private var pendingDownloadedApk: File? = null
     private var isTestingKey = false
     private var aiTestMessage: String? = null
     private var aiTestIsError: Boolean = false
+    private var updateState: UpdateUiState = UpdateUiState.Idle
+    private var lastAutoCheckMs: Long = 0L
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -75,6 +92,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val installPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (pendingUpdateInstallAfterPerm && canRequestInstallPackagesCompat()) {
+            pendingUpdateInstallAfterPerm = false
+            val cachedApk = pendingDownloadedApk
+            if (cachedApk != null && cachedApk.isFile) {
+                launchApkInstaller(cachedApk)
+            } else {
+                startDownloadAndInstallUpdate()
+            }
+        } else {
+            pendingUpdateInstallAfterPerm = false
+        }
+    }
+
     private val serviceStateListener: (Boolean) -> Unit = {
         runOnUiThread { refreshUi() }
     }
@@ -85,8 +118,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = TlpackPrefs(this)
+        AndroidUpdater.cleanupOldUpdateApks(this)
         setupListeners()
         refreshUi()
+        maybeRunSilentUpdateCheck()
     }
 
     override fun onStart() {
@@ -106,6 +141,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         keyTestExecutor.shutdownNow()
+        updateExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -228,6 +264,127 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.msg_cache_cleared, cleared),
                 Toast.LENGTH_SHORT,
             ).show()
+            refreshUi()
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForUpdates(manual = true)
+        }
+
+        binding.btnInstallUpdate.setOnClickListener {
+            when (updateState) {
+                is UpdateUiState.Available -> startDownloadAndInstallUpdate()
+                is UpdateUiState.Error -> checkForUpdates(manual = true)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun maybeRunSilentUpdateCheck() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheckMs < 30L * 60L * 1000L) return
+        lastAutoCheckMs = now
+        checkForUpdates(manual = false)
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        if (updateState is UpdateUiState.Checking || updateState is UpdateUiState.Downloading) {
+            return
+        }
+        if (manual) {
+            updateState = UpdateUiState.Checking
+            refreshUi()
+        }
+
+        updateExecutor.execute {
+            val result = AndroidUpdater.checkForUpdate(applicationContext)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (result.isSuccess) {
+                    val info = result.getOrNull()
+                    if (info != null) {
+                        updateState = UpdateUiState.Available(info)
+                    } else if (manual) {
+                        updateState = UpdateUiState.UpToDate
+                    }
+                } else if (manual) {
+                    updateState = UpdateUiState.Error(
+                        result.exceptionOrNull()?.message ?: "network error",
+                    )
+                }
+                refreshUi()
+            }
+        }
+    }
+
+    private fun startDownloadAndInstallUpdate() {
+        val current = updateState
+        val info = (current as? UpdateUiState.Available)?.info ?: return
+
+        if (!canRequestInstallPackagesCompat()) {
+            pendingUpdateInstallAfterPerm = true
+            Toast.makeText(
+                this,
+                getString(R.string.msg_install_perm_required),
+                Toast.LENGTH_LONG,
+            ).show()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                )
+                installPermissionLauncher.launch(intent)
+            }
+            return
+        }
+
+        updateState = UpdateUiState.Downloading(info, 0)
+        refreshUi()
+
+        updateExecutor.execute {
+            val res = AndroidUpdater.downloadAndVerifyApk(
+                context = applicationContext,
+                info = info,
+                onProgress = { pct ->
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing && updateState is UpdateUiState.Downloading) {
+                            updateState = UpdateUiState.Downloading(info, pct)
+                            refreshUi()
+                        }
+                    }
+                },
+            )
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (res.isSuccess) {
+                    val apkFile = res.getOrThrow()
+                    pendingDownloadedApk = apkFile
+                    updateState = UpdateUiState.Available(info)
+                    refreshUi()
+                    launchApkInstaller(apkFile)
+                } else {
+                    updateState = UpdateUiState.Error(
+                        res.exceptionOrNull()?.message ?: "download error",
+                    )
+                    refreshUi()
+                }
+            }
+        }
+    }
+
+    private fun canRequestInstallPackagesCompat(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        runCatching {
+            startActivity(AndroidUpdater.buildInstallIntent(this, apkFile))
+        }.onFailure { err ->
+            updateState = UpdateUiState.Error(err.message ?: "gagal membuka pemasang APK")
             refreshUi()
         }
     }
@@ -459,6 +616,65 @@ class MainActivity : AppCompatActivity() {
 
             binding.btnClearCache.text =
                 getString(R.string.btn_clear_cache, TranslationEngine.cacheSize())
+
+            val verName = AndroidUpdater.currentVersionName(this)
+            binding.btnCheckUpdate.text = getString(R.string.btn_check_update, verName)
+            binding.btnCheckUpdate.isEnabled =
+                updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading
+
+            when (val u = updateState) {
+                UpdateUiState.Idle -> {
+                    binding.cardUpdateBanner.visibility = View.GONE
+                }
+                UpdateUiState.Checking -> {
+                    binding.cardUpdateBanner.visibility = View.VISIBLE
+                    binding.txtUpdateTitle.text = getString(R.string.update_checking)
+                    binding.txtUpdateDesc.visibility = View.GONE
+                    binding.progressUpdateDownload.visibility = View.GONE
+                    binding.btnInstallUpdate.visibility = View.GONE
+                }
+                UpdateUiState.UpToDate -> {
+                    binding.cardUpdateBanner.visibility = View.VISIBLE
+                    binding.txtUpdateTitle.text = getString(R.string.update_up_to_date, verName)
+                    binding.txtUpdateDesc.visibility = View.GONE
+                    binding.progressUpdateDownload.visibility = View.GONE
+                    binding.btnInstallUpdate.visibility = View.GONE
+                }
+                is UpdateUiState.Available -> {
+                    binding.cardUpdateBanner.visibility = View.VISIBLE
+                    val sizeLbl = u.info.sizeMbLabel()
+                    binding.txtUpdateTitle.text = if (sizeLbl.isNotEmpty()) {
+                        getString(R.string.update_available_title, u.info.version.displayString(), sizeLbl)
+                    } else {
+                        getString(R.string.update_available_title_nosize, u.info.version.displayString())
+                    }
+                    binding.txtUpdateDesc.visibility = View.VISIBLE
+                    binding.txtUpdateDesc.text = u.info.notesSummary
+                    binding.progressUpdateDownload.visibility = View.GONE
+                    binding.btnInstallUpdate.visibility = View.VISIBLE
+                    binding.btnInstallUpdate.text = getString(R.string.btn_update_now)
+                }
+                is UpdateUiState.Downloading -> {
+                    binding.cardUpdateBanner.visibility = View.VISIBLE
+                    binding.txtUpdateTitle.text = if (u.percent >= 100) {
+                        getString(R.string.update_verifying)
+                    } else {
+                        getString(R.string.update_downloading, u.info.version.displayString(), u.percent)
+                    }
+                    binding.txtUpdateDesc.visibility = View.GONE
+                    binding.progressUpdateDownload.visibility = View.VISIBLE
+                    binding.progressUpdateDownload.progress = u.percent
+                    binding.btnInstallUpdate.visibility = View.GONE
+                }
+                is UpdateUiState.Error -> {
+                    binding.cardUpdateBanner.visibility = View.VISIBLE
+                    binding.txtUpdateTitle.text = getString(R.string.update_error, u.message)
+                    binding.txtUpdateDesc.visibility = View.GONE
+                    binding.progressUpdateDownload.visibility = View.GONE
+                    binding.btnInstallUpdate.visibility = View.VISIBLE
+                    binding.btnInstallUpdate.text = getString(R.string.btn_check_update, verName)
+                }
+            }
         } finally {
             isUpdatingUi = false
         }

@@ -13,8 +13,8 @@ android {
         applicationId = "com.amrizaladhetiya.tlpack"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.2"
+        versionCode = 7
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -26,6 +26,7 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 storeFile = File(keystorePath!!)
+                storeType = "PKCS12"
                 storePassword = System.getenv("TLPACK_KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("TLPACK_KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("TLPACK_KEY_PASSWORD") ?: ""

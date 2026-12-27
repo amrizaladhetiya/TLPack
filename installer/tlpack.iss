@@ -3,7 +3,7 @@
 ; matching modern Windows desktop apps (VS Code, Discord).
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 #ifndef BinaryPath
@@ -68,3 +68,5 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Jalankan {#AppName} sekarang (Launch {#AppName})"; Flags: nowait postinstall skipifsilent
+; Auto-relaunch TLPack cleanly after a silent in-app update (/SILENT).
+Filename: "{app}\{#AppExeName}"; Flags: nowait postinstall skipifnotsilent
