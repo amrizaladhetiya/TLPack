@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService
 import com.amrizaladhetiya.tlpack.data.TlpackPrefs
 import com.amrizaladhetiya.tlpack.databinding.ActivityMainBinding
 import com.amrizaladhetiya.tlpack.model.AiProviderPreset
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isUpdatingUi = false
     private var pendingStartAfterOverlayGrant = false
+    private var pendingAutoMangaAfterOverlayGrant = false
     private var isTestingKey = false
     private var aiTestMessage: String? = null
     private var aiTestIsError: Boolean = false
@@ -48,10 +50,13 @@ class MainActivity : AppCompatActivity() {
         val granted = Settings.canDrawOverlays(this)
         refreshUi()
         if (granted && pendingStartAfterOverlayGrant) {
+            val enableAuto = pendingAutoMangaAfterOverlayGrant
             pendingStartAfterOverlayGrant = false
-            startBubbleWithNotificationCheck()
+            pendingAutoMangaAfterOverlayGrant = false
+            startBubbleWithNotificationCheck(enableAutoManga = enableAuto)
         } else {
             pendingStartAfterOverlayGrant = false
+            pendingAutoMangaAfterOverlayGrant = false
         }
     }
 
@@ -60,8 +65,14 @@ class MainActivity : AppCompatActivity() {
     ) {
         refreshUi()
         if (pendingStartAfterOverlayGrant && Settings.canDrawOverlays(this)) {
+            val enableAuto = pendingAutoMangaAfterOverlayGrant
             pendingStartAfterOverlayGrant = false
-            OverlayService.start(this)
+            pendingAutoMangaAfterOverlayGrant = false
+            if (enableAuto) {
+                OverlayService.setAutoManga(this, true)
+            } else {
+                OverlayService.start(this)
+            }
         }
     }
 
@@ -115,6 +126,7 @@ class MainActivity : AppCompatActivity() {
             if (isChecked) {
                 if (!Settings.canDrawOverlays(this)) {
                     pendingStartAfterOverlayGrant = true
+                    pendingAutoMangaAfterOverlayGrant = false
                     isUpdatingUi = true
                     binding.switchMaster.isChecked = false
                     isUpdatingUi = false
@@ -125,11 +137,58 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     openOverlaySettings()
                 } else {
-                    startBubbleWithNotificationCheck()
+                    startBubbleWithNotificationCheck(enableAutoManga = false)
                 }
             } else {
                 OverlayService.stop(this)
                 refreshUi()
+            }
+        }
+
+        binding.switchAutoManga.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            if (isChecked) {
+                if (!Settings.canDrawOverlays(this)) {
+                    pendingStartAfterOverlayGrant = true
+                    pendingAutoMangaAfterOverlayGrant = true
+                    isUpdatingUi = true
+                    binding.switchAutoManga.isChecked = false
+                    isUpdatingUi = false
+                    Toast.makeText(
+                        this,
+                        getString(R.string.msg_overlay_required),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    openOverlaySettings()
+                } else {
+                    startBubbleWithNotificationCheck(enableAutoManga = true)
+                }
+            } else {
+                OverlayService.setAutoManga(this, false)
+                refreshUi()
+            }
+        }
+
+        binding.btnOpenAccessibility.setOnClickListener {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }.onFailure {
+                Toast.makeText(this, getString(R.string.msg_settings_error), Toast.LENGTH_SHORT)
+                    .show()
+            }
+        }
+
+        binding.btnOpenAppInfo.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }.onFailure {
+                Toast.makeText(this, getString(R.string.msg_settings_error), Toast.LENGTH_SHORT)
+                    .show()
             }
         }
 
@@ -236,13 +295,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startBubbleWithNotificationCheck() {
+    private fun startBubbleWithNotificationCheck(enableAutoManga: Boolean = false) {
         if (!hasNotificationPermission()) {
             pendingStartAfterOverlayGrant = true
+            pendingAutoMangaAfterOverlayGrant = enableAutoManga
             requestNotificationPermission()
             return
         }
-        OverlayService.start(this)
+        if (enableAutoManga) {
+            OverlayService.setAutoManga(this, true)
+        } else {
+            OverlayService.start(this)
+        }
         refreshUi()
     }
 
@@ -298,6 +362,33 @@ class MainActivity : AppCompatActivity() {
         try {
             val running = OverlayServiceState.isRunning
             binding.switchMaster.isChecked = running
+            binding.switchAutoManga.isChecked = OverlayServiceState.isAutoMangaEnabled
+
+            // Pop-up-free Accessibility capture card (Android 11+ only)
+            if (TlpackCaptureAccessibilityService.isSupported()) {
+                binding.cardCaptureMode.visibility = View.VISIBLE
+                val a11yActive = TlpackCaptureAccessibilityService.isConnected() ||
+                    OverlayServiceState.isAccessibilityConnected
+                if (a11yActive) {
+                    binding.txtCaptureModeBadge.text = getString(R.string.capture_badge_nopopup)
+                    binding.txtCaptureModeBadge.setBackgroundResource(R.drawable.bg_status_pill_active)
+                    binding.txtCaptureModeBadge.setTextColor(
+                        ContextCompat.getColor(this, R.color.status_active_text),
+                    )
+                    binding.txtCaptureModeDesc.text = getString(R.string.capture_desc_nopopup)
+                    binding.rowCaptureActions.visibility = View.GONE
+                } else {
+                    binding.txtCaptureModeBadge.text = getString(R.string.capture_badge_standard)
+                    binding.txtCaptureModeBadge.setBackgroundResource(R.drawable.bg_status_pill_idle)
+                    binding.txtCaptureModeBadge.setTextColor(
+                        ContextCompat.getColor(this, R.color.status_idle_text),
+                    )
+                    binding.txtCaptureModeDesc.text = getString(R.string.capture_desc_standard)
+                    binding.rowCaptureActions.visibility = View.VISIBLE
+                }
+            } else {
+                binding.cardCaptureMode.visibility = View.GONE
+            }
 
             if (running) {
                 binding.statusPill.setBackgroundResource(R.drawable.bg_status_pill_active)

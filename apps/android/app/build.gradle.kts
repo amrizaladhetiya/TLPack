@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,19 +13,48 @@ android {
         applicationId = "com.amrizaladhetiya.tlpack"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.0-stage2.1"
+        versionCode = 4
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val keystorePath = System.getenv("TLPACK_KEYSTORE_PATH")
+    val hasReleaseKeystore = !keystorePath.isNullOrBlank() && File(keystorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = File(keystorePath!!)
+                storePassword = System.getenv("TLPACK_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("TLPACK_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("TLPACK_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
         }
     }
 

@@ -19,39 +19,60 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.amrizaladhetiya.tlpack.MainActivity
 import com.amrizaladhetiya.tlpack.R
 import com.amrizaladhetiya.tlpack.capture.ProjectionConsentActivity
 import com.amrizaladhetiya.tlpack.capture.ScreenCapturer
+import com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService
+import com.amrizaladhetiya.tlpack.core.AutoMangaConfig
+import com.amrizaladhetiya.tlpack.core.AutoMangaWatch
+import com.amrizaladhetiya.tlpack.core.CropRect
+import com.amrizaladhetiya.tlpack.core.GrayscaleThumbnail
+import com.amrizaladhetiya.tlpack.core.LayoutRect
+import com.amrizaladhetiya.tlpack.core.MangaAction
+import com.amrizaladhetiya.tlpack.core.RegionGeometry
 import com.amrizaladhetiya.tlpack.core.TextBlockMerger
 import com.amrizaladhetiya.tlpack.core.TranslatedBlock
+import com.amrizaladhetiya.tlpack.core.argbPixelsToGrayscale
+import com.amrizaladhetiya.tlpack.core.mapRectsToThumbRegions
 import com.amrizaladhetiya.tlpack.core.shouldTranslateText
 import com.amrizaladhetiya.tlpack.data.TlpackPrefs
 import com.amrizaladhetiya.tlpack.model.computeSnapEdgeX
 import com.amrizaladhetiya.tlpack.ocr.MlKitOcrEngine
+import com.amrizaladhetiya.tlpack.overlay.RegionSelectOverlayView
 import com.amrizaladhetiya.tlpack.overlay.TranslationOverlayView
 import com.amrizaladhetiya.tlpack.translate.TranslationEngine
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Lightweight Foreground Service hosting the TLPack Floating Bubble, single-frame `MediaProjection`
- * screen capture (Android 14/15 compliant), offline ML Kit OCR, 3 free translation engines, and
- * the full-screen click-outside-to-dismiss [TranslationOverlayView].
+ * Lightweight Foreground Service hosting:
+ * - Edge-snapping TLPack Floating Bubble (1-tap full scan, long-press quick menu, drag to move)
+ * - Dual-backend screen capture: pop-up-free Android 11+ Accessibility Screenshot when enabled,
+ *   with seamless fallback to Android 14/15-compliant single-frame `MediaProjection`
+ * - Offline Google ML Kit OCR + Kotlin core NLP/Slang/Game naturalizer + 3 free engines
+ * - Full-screen Manual Overlay, Region Select (Scan Area), and touch-through Auto Manga Mode
  */
 class OverlayService : Service() {
     private enum class BubbleMode {
@@ -67,13 +88,24 @@ class OverlayService : Service() {
     private lateinit var translateExecutor: ExecutorService
 
     private var bubbleView: View? = null
+    private var bubbleContainer: View? = null
     private var bubbleLogo: ImageView? = null
     private var bubbleClose: ImageView? = null
     private var bubbleProgress: ProgressBar? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+
     private var translationOverlay: TranslationOverlayView? = null
+    private var regionSelectOverlay: RegionSelectOverlayView? = null
+    private var quickMenuBackdrop: View? = null
 
     private var bubbleMode: BubbleMode = BubbleMode.READY
+    private var isAutoMangaEnabled: Boolean = false
+    private var isScanInFlight: Boolean = false
+    private var isAutoCaptureInFlight: Boolean = false
+    private val autoMangaWatch = AutoMangaWatch(AutoMangaConfig())
+    private var lastAutoThumbW: Int = AUTO_THUMB_WIDTH
+    private var lastAutoThumbH: Int = AUTO_THUMB_WIDTH * 2
+
     private var snapAnimator: ValueAnimator? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val idleFadeRunnable = Runnable {
@@ -87,6 +119,7 @@ class OverlayService : Service() {
             }
         }
     }
+    private val autoMangaPollRunnable = Runnable { runAutoMangaTick() }
 
     private var edgeMarginPx: Int = 0
     private var bubbleSizePx: Int = 0
@@ -102,9 +135,13 @@ class OverlayService : Service() {
             onProjectionRevoked = {
                 mainHandler.post {
                     OverlayServiceState.setHasCaptureConsent(false)
-                    dismissTranslationOverlay()
+                    if (!TlpackCaptureAccessibilityService.isConnected()) {
+                        if (isAutoMangaEnabled) {
+                            disableAutoMangaInternal(showToast = false)
+                        }
+                        dismissTranslationOverlay()
+                    }
                     if (!isDestroyed && OverlayServiceState.isRunning) {
-                        // Downgrade back to specialUse FGS gracefully when OS stops screen capture.
                         startOrUpdateForeground(includeMediaProjection = false)
                     }
                 }
@@ -124,6 +161,7 @@ class OverlayService : Service() {
             }
 
             ACTION_PROJECTION_DENIED -> {
+                isScanInFlight = false
                 if (bubbleMode == BubbleMode.SCANNING) {
                     setBubbleMode(BubbleMode.READY)
                 }
@@ -134,29 +172,54 @@ class OverlayService : Service() {
                 handleProjectionGranted(intent)
                 return START_STICKY
             }
+
+            ACTION_SET_AUTO_MANGA -> {
+                val enable = intent.getBooleanExtra(EXTRA_ENABLE_AUTO_MANGA, false)
+                if (!ensureBubbleStarted()) return START_NOT_STICKY
+                if (enable) {
+                    enableAutoMangaFlow()
+                } else {
+                    disableAutoMangaInternal(showToast = true)
+                }
+                return START_STICKY
+            }
+
+            ACTION_START_REGION_SELECT -> {
+                if (!ensureBubbleStarted()) return START_NOT_STICKY
+                startRegionSelectFlow()
+                return START_STICKY
+            }
         }
 
-        // Initial start: NEVER include FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION before user consent!
+        if (!ensureBubbleStarted()) return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    private fun ensureBubbleStarted(): Boolean {
         startOrUpdateForeground(includeMediaProjection = screenCapturer.hasActiveProjection)
 
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, getString(R.string.msg_overlay_required), Toast.LENGTH_LONG).show()
             stopSelf()
-            return START_NOT_STICKY
+            return false
         }
 
         if (bubbleView == null) {
             attachFloatingBubble()
         }
         OverlayServiceState.setRunning(true)
-        return START_STICKY
+        return true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Dismiss stale portrait/landscape overlay immediately on screen rotation.
+        dismissQuickMenu()
+        dismissRegionSelectOverlay()
         if (translationOverlay != null) {
-            dismissTranslationOverlay()
+            dismissTranslationOverlay(keepAutoMode = isAutoMangaEnabled)
+        }
+        if (isAutoMangaEnabled) {
+            autoMangaWatch.reset()
         }
 
         val view = bubbleView ?: return
@@ -178,6 +241,10 @@ class OverlayService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         snapAnimator?.cancel()
         snapAnimator = null
+        isAutoMangaEnabled = false
+        autoMangaWatch.reset()
+        dismissQuickMenu()
+        dismissRegionSelectOverlay()
         dismissTranslationOverlay()
         detachFloatingBubble()
         screenCapturer.release()
@@ -189,6 +256,27 @@ class OverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun hasAnyCaptureReady(): Boolean =
+        TlpackCaptureAccessibilityService.isConnected() || screenCapturer.hasActiveProjection
+
+    private fun captureFrameInternal(onCaptured: (Bitmap?) -> Unit) {
+        if (TlpackCaptureAccessibilityService.isConnected()) {
+            val dispatched = TlpackCaptureAccessibilityService.captureIfConnected { bitmap ->
+                if (bitmap != null || !screenCapturer.hasActiveProjection) {
+                    onCaptured(bitmap)
+                } else {
+                    val (w, h) = currentScreenSize()
+                    screenCapturer.captureSingleFrame(w, h, resources.displayMetrics.densityDpi, onCaptured)
+                }
+            }
+            if (dispatched) return
+        }
+
+        val (screenW, screenH) = currentScreenSize()
+        val densityDpi = resources.displayMetrics.densityDpi
+        screenCapturer.captureSingleFrame(screenW, screenH, densityDpi, onCaptured)
+    }
+
     private fun handleProjectionGranted(intent: Intent) {
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -197,7 +285,8 @@ class OverlayService : Service() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(EXTRA_RESULT_DATA)
         }
-        val triggerScan = intent.getBooleanExtra(EXTRA_TRIGGER_SCAN, true)
+        val postAction = intent.getStringExtra(EXTRA_POST_GRANT_ACTION)
+            ?: ProjectionConsentActivity.ACTION_SCAN_FULL
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
             setBubbleMode(BubbleMode.READY)
@@ -209,11 +298,9 @@ class OverlayService : Service() {
             return
         }
 
-        // Android 14/15 mandatory sequence:
-        // 1. Promote foreground service to include mediaProjection BEFORE calling getMediaProjection.
+        // Android 14/15 mandatory sequence: promote FGS BEFORE calling getMediaProjection.
         startOrUpdateForeground(includeMediaProjection = true)
 
-        // 2. Acquire MediaProjection and immediately register MediaProjection.Callback.
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching { mgr.getMediaProjection(resultCode, resultData) }.getOrNull()
         if (projection == null) {
@@ -231,11 +318,24 @@ class OverlayService : Service() {
         }
         OverlayServiceState.setRunning(true)
 
-        if (triggerScan) {
-            // Brief settle delay so the translucent consent dialog finishes closing cleanly.
-            mainHandler.postDelayed({
-                if (!isDestroyed) startScreenScanPipeline()
-            }, 220L)
+        when (postAction) {
+            ProjectionConsentActivity.ACTION_SCAN_FULL -> {
+                mainHandler.postDelayed({
+                    if (!isDestroyed) startManualFullScanPipeline()
+                }, 220L)
+            }
+
+            ProjectionConsentActivity.ACTION_REGION_SELECT -> {
+                mainHandler.postDelayed({
+                    if (!isDestroyed) startRegionSelectFlow()
+                }, 180L)
+            }
+
+            ProjectionConsentActivity.ACTION_AUTO_MANGA -> {
+                mainHandler.postDelayed({
+                    if (!isDestroyed) enableAutoMangaFlow()
+                }, 220L)
+            }
         }
     }
 
@@ -253,6 +353,16 @@ class OverlayService : Service() {
             }
             .start()
 
+        if (quickMenuBackdrop != null) {
+            dismissQuickMenu()
+            return
+        }
+
+        if (isAutoMangaEnabled) {
+            disableAutoMangaInternal(showToast = true)
+            return
+        }
+
         when (bubbleMode) {
             BubbleMode.OVERLAY_SHOWN -> {
                 dismissTranslationOverlay()
@@ -263,69 +373,395 @@ class OverlayService : Service() {
             }
 
             BubbleMode.READY -> {
-                if (!screenCapturer.hasActiveProjection) {
-                    ProjectionConsentActivity.launch(this, triggerScanAfterGrant = true)
+                if (!hasAnyCaptureReady()) {
+                    ProjectionConsentActivity.launch(this, ProjectionConsentActivity.ACTION_SCAN_FULL)
                 } else {
-                    startScreenScanPipeline()
+                    startManualFullScanPipeline()
                 }
             }
         }
     }
 
-    private fun startScreenScanPipeline() {
-        if (isDestroyed || bubbleMode == BubbleMode.SCANNING) return
-        if (!screenCapturer.hasActiveProjection) {
-            ProjectionConsentActivity.launch(this, triggerScanAfterGrant = true)
+    // -------------------------------------------------------------------------
+    // Manual Full-Screen Scan
+    // -------------------------------------------------------------------------
+
+    private fun startManualFullScanPipeline() {
+        if (isDestroyed || isScanInFlight) return
+        if (!hasAnyCaptureReady()) {
+            ProjectionConsentActivity.launch(this, ProjectionConsentActivity.ACTION_SCAN_FULL)
             return
         }
 
+        dismissQuickMenu()
+        dismissRegionSelectOverlay()
         dismissTranslationOverlay()
+        isScanInFlight = true
         setBubbleMode(BubbleMode.SCANNING)
 
-        // Hide the Floating Bubble briefly (~75 ms) so the captured screen frame is 100% clean.
+        // Hide Floating Bubble briefly (~75 ms) so captured frame is 100% clean.
         bubbleView?.visibility = View.INVISIBLE
 
         mainHandler.postDelayed({
             if (isDestroyed) return@postDelayed
-            val (screenW, screenH) = currentScreenSize()
-            val densityDpi = resources.displayMetrics.densityDpi
-
-            screenCapturer.captureSingleFrame(screenW, screenH, densityDpi) { bitmap ->
+            captureFrameInternal { bitmap ->
                 if (isDestroyed) {
                     bitmap?.recycle()
-                    return@captureSingleFrame
+                    return@captureFrameInternal
                 }
 
-                // Restore bubble immediately with spinning "Scanning..." indicator.
                 bubbleView?.visibility = View.VISIBLE
                 bubbleView?.alpha = 1f
 
                 if (bitmap == null) {
+                    isScanInFlight = false
                     setBubbleMode(BubbleMode.READY)
                     Toast.makeText(this, getString(R.string.msg_capture_failed), Toast.LENGTH_SHORT)
                         .show()
-                    return@captureSingleFrame
+                    return@captureFrameInternal
                 }
 
-                runOcrAndTranslate(bitmap, bitmap.width, bitmap.height)
+                runOcrAndTranslate(
+                    bitmap = bitmap,
+                    fullCapWidth = bitmap.width,
+                    fullCapHeight = bitmap.height,
+                    cropOffset = null,
+                    fromAutoManga = false,
+                )
             }
         }, BUBBLE_HIDE_CAPTURE_DELAY_MS)
     }
 
-    private fun runOcrAndTranslate(bitmap: Bitmap, capWidth: Int, capHeight: Int) {
+    // -------------------------------------------------------------------------
+    // Region Select (Scan Area)
+    // -------------------------------------------------------------------------
+
+    private fun startRegionSelectFlow() {
+        if (isDestroyed || isScanInFlight) return
+        dismissQuickMenu()
+
+        if (!hasAnyCaptureReady()) {
+            ProjectionConsentActivity.launch(this, ProjectionConsentActivity.ACTION_REGION_SELECT)
+            return
+        }
+
+        if (isAutoMangaEnabled) {
+            disableAutoMangaInternal(showToast = false)
+        }
+        dismissTranslationOverlay()
+        dismissRegionSelectOverlay()
+
+        bubbleView?.visibility = View.INVISIBLE
+
+        val selector = RegionSelectOverlayView(
+            context = this,
+            onRegionSelected = { sx, sy, ex, ey, offX, offY ->
+                dismissRegionSelectOverlay()
+                captureAndTranslateRegion(sx, sy, ex, ey, offX, offY)
+            },
+            onCancelled = {
+                dismissRegionSelectOverlay()
+                bubbleView?.visibility = View.VISIBLE
+                setBubbleMode(BubbleMode.READY)
+            },
+        )
+
+        val params = fullScreenOverlayParams(touchThrough = false)
+        windowManager.addView(selector, params)
+        regionSelectOverlay = selector
+    }
+
+    private fun captureAndTranslateRegion(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        overlayOffsetX: Int,
+        overlayOffsetY: Int,
+    ) {
+        if (isDestroyed || isScanInFlight) return
+        isScanInFlight = true
+        bubbleView?.visibility = View.INVISIBLE
+
+        mainHandler.postDelayed({
+            if (isDestroyed) return@postDelayed
+            captureFrameInternal { fullBitmap ->
+                if (isDestroyed) {
+                    fullBitmap?.recycle()
+                    return@captureFrameInternal
+                }
+
+                bubbleView?.visibility = View.VISIBLE
+                bubbleView?.alpha = 1f
+
+                if (fullBitmap == null) {
+                    isScanInFlight = false
+                    setBubbleMode(BubbleMode.READY)
+                    Toast.makeText(this, getString(R.string.msg_capture_failed), Toast.LENGTH_SHORT)
+                        .show()
+                    return@captureFrameInternal
+                }
+
+                val (displayW, displayH) = currentScreenSize()
+                val fullW = fullBitmap.width
+                val fullH = fullBitmap.height
+                val crop = RegionGeometry.normalizeSelectionToBitmapCrop(
+                    startX = startX,
+                    startY = startY,
+                    endX = endX,
+                    endY = endY,
+                    overlayOffsetX = overlayOffsetX,
+                    overlayOffsetY = overlayOffsetY,
+                    displayWidth = displayW,
+                    displayHeight = displayH,
+                    bitmapWidth = fullW,
+                    bitmapHeight = fullH,
+                )
+
+                if (crop == null) {
+                    fullBitmap.recycle()
+                    isScanInFlight = false
+                    setBubbleMode(BubbleMode.READY)
+                    Toast.makeText(this, getString(R.string.msg_region_too_small), Toast.LENGTH_SHORT)
+                        .show()
+                    return@captureFrameInternal
+                }
+
+                val cropped = runCatching {
+                    Bitmap.createBitmap(fullBitmap, crop.x, crop.y, crop.width, crop.height)
+                }.getOrNull()
+                fullBitmap.recycle()
+
+                if (cropped == null) {
+                    isScanInFlight = false
+                    setBubbleMode(BubbleMode.READY)
+                    Toast.makeText(this, getString(R.string.msg_capture_failed), Toast.LENGTH_SHORT)
+                        .show()
+                    return@captureFrameInternal
+                }
+
+                setBubbleMode(BubbleMode.SCANNING)
+                runOcrAndTranslate(
+                    bitmap = cropped,
+                    fullCapWidth = fullW,
+                    fullCapHeight = fullH,
+                    cropOffset = crop,
+                    fromAutoManga = false,
+                )
+            }
+        }, BUBBLE_HIDE_CAPTURE_DELAY_MS)
+    }
+
+    private fun dismissRegionSelectOverlay() {
+        val view = regionSelectOverlay ?: return
+        regionSelectOverlay = null
+        runCatching {
+            if (view.isAttachedToWindow) {
+                windowManager.removeView(view)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto Manga Mode (Lightweight Downscaled Diff + Touch-Through Overlay)
+    // -------------------------------------------------------------------------
+
+    private fun enableAutoMangaFlow() {
+        if (isDestroyed) return
+        dismissQuickMenu()
+        dismissRegionSelectOverlay()
+
+        if (!hasAnyCaptureReady()) {
+            ProjectionConsentActivity.launch(this, ProjectionConsentActivity.ACTION_AUTO_MANGA)
+            return
+        }
+
+        if (isAutoMangaEnabled) return
+        isAutoMangaEnabled = true
+        autoMangaWatch.reset()
+        dismissTranslationOverlay(keepAutoMode = true)
+        OverlayServiceState.setAutoMangaEnabled(true)
+        updateBubbleAppearance()
+        startOrUpdateForeground(includeMediaProjection = screenCapturer.hasActiveProjection)
+        Toast.makeText(this, getString(R.string.msg_auto_manga_on), Toast.LENGTH_SHORT).show()
+        scheduleAutoMangaTick(180L)
+    }
+
+    private fun disableAutoMangaInternal(showToast: Boolean) {
+        val wasEnabled = isAutoMangaEnabled
+        isAutoMangaEnabled = false
+        mainHandler.removeCallbacks(autoMangaPollRunnable)
+        autoMangaWatch.reset()
+        dismissTranslationOverlay(keepAutoMode = false)
+        OverlayServiceState.setAutoMangaEnabled(false)
+        updateBubbleAppearance()
+        if (!isDestroyed && OverlayServiceState.isRunning) {
+            startOrUpdateForeground(includeMediaProjection = screenCapturer.hasActiveProjection)
+        }
+        if (wasEnabled && showToast) {
+            Toast.makeText(this, getString(R.string.msg_auto_manga_off), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun autoMangaPollIntervalMs(): Long =
+        if (TlpackCaptureAccessibilityService.isConnected()) {
+            AUTO_POLL_INTERVAL_ACCESSIBILITY_MS
+        } else {
+            AUTO_POLL_INTERVAL_PROJECTION_MS
+        }
+
+    private fun scheduleAutoMangaTick(delayMs: Long = autoMangaPollIntervalMs()) {
+        mainHandler.removeCallbacks(autoMangaPollRunnable)
+        if (!isDestroyed && isAutoMangaEnabled) {
+            mainHandler.postDelayed(autoMangaPollRunnable, delayMs)
+        }
+    }
+
+    private fun runAutoMangaTick() {
+        if (isDestroyed || !isAutoMangaEnabled) return
+        if (!hasAnyCaptureReady()) {
+            disableAutoMangaInternal(showToast = false)
+            return
+        }
+        if (isAutoCaptureInFlight || isScanInFlight ||
+            regionSelectOverlay != null || quickMenuBackdrop != null
+        ) {
+            scheduleAutoMangaTick()
+            return
+        }
+
+        isAutoCaptureInFlight = true
+        captureFrameInternal { bitmap ->
+            isAutoCaptureInFlight = false
+            if (isDestroyed || !isAutoMangaEnabled) {
+                bitmap?.recycle()
+                return@captureFrameInternal
+            }
+            if (bitmap == null) {
+                scheduleAutoMangaTick()
+                return@captureFrameInternal
+            }
+
+            val thumb = downsampleBitmapToThumbnail(bitmap)
+            if (thumb == null) {
+                bitmap.recycle()
+                scheduleAutoMangaTick()
+                return@captureFrameInternal
+            }
+
+            lastAutoThumbW = thumb.width
+            lastAutoThumbH = thumb.height
+
+            val action = autoMangaWatch.onFrame(thumb, SystemClock.elapsedRealtime())
+            when (action) {
+                MangaAction.NONE -> {
+                    bitmap.recycle()
+                    scheduleAutoMangaTick()
+                }
+
+                MangaAction.HIDE_OVERLAY -> {
+                    bitmap.recycle()
+                    dismissTranslationOverlay(keepAutoMode = true)
+                    scheduleAutoMangaTick(
+                        if (TlpackCaptureAccessibilityService.isConnected()) {
+                            AUTO_POLL_INTERVAL_ACCESSIBILITY_MS
+                        } else {
+                            420L
+                        },
+                    )
+                }
+
+                MangaAction.TRIGGER_SCAN -> {
+                    isScanInFlight = true
+                    setBubbleMode(BubbleMode.SCANNING)
+                    runOcrAndTranslate(
+                        bitmap = bitmap,
+                        fullCapWidth = bitmap.width,
+                        fullCapHeight = bitmap.height,
+                        cropOffset = null,
+                        fromAutoManga = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun downsampleBitmapToThumbnail(bitmap: Bitmap): GrayscaleThumbnail? {
+        val bw = bitmap.width
+        val bh = bitmap.height
+        if (bw <= 0 || bh <= 0) return null
+        val targetW = min(AUTO_THUMB_WIDTH, bw).coerceAtLeast(1)
+        val targetH = max(1, (bh.toLong() * targetW.toLong() / bw.toLong()).toInt())
+        val scaled = if (bw == targetW && bh == targetH) {
+            bitmap
+        } else {
+            runCatching { Bitmap.createScaledBitmap(bitmap, targetW, targetH, false) }.getOrNull()
+                ?: return null
+        }
+        return try {
+            val pixels = IntArray(targetW * targetH)
+            scaled.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+            argbPixelsToGrayscale(pixels, targetW, targetH)
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // OCR + Translation Pipeline (Shared by Manual, Region Select & Auto Manga)
+    // -------------------------------------------------------------------------
+
+    private fun runOcrAndTranslate(
+        bitmap: Bitmap,
+        fullCapWidth: Int,
+        fullCapHeight: Int,
+        cropOffset: CropRect?,
+        fromAutoManga: Boolean,
+    ) {
+        val bubbleRectInCapture = if (fromAutoManga) bubbleRectInBitmapCoords(fullCapWidth, fullCapHeight) else null
+
         ocrEngine.recognizeLines(
             bitmap = bitmap,
-            onSuccess = { lines ->
-                if (isDestroyed) return@recognizeLines
-                val merged = TextBlockMerger.mergeLinesIntoBlocks(lines)
+            onSuccess = { rawLines ->
+                if (isDestroyed) {
+                    isScanInFlight = false
+                    return@recognizeLines
+                }
+
+                val positionedLines = if (cropOffset != null) {
+                    RegionGeometry.offsetLinesFromCrop(rawLines, cropOffset)
+                } else {
+                    rawLines
+                }
+
+                val cleanedLines = if (bubbleRectInCapture != null) {
+                    positionedLines.filterNot { line ->
+                        RegionGeometry.isInsideExcludedRect(line.bounds, bubbleRectInCapture)
+                    }
+                } else {
+                    positionedLines
+                }
+
+                val merged = TextBlockMerger.mergeLinesIntoBlocks(cleanedLines)
                 val translatable = merged.filter { block ->
-                    shouldTranslateText(block.text, block.bounds, capHeight.toFloat())
+                    shouldTranslateText(block.text, block.bounds, fullCapHeight.toFloat())
                 }
 
                 if (translatable.isEmpty()) {
+                    isScanInFlight = false
                     setBubbleMode(BubbleMode.READY)
-                    Toast.makeText(this, getString(R.string.msg_no_english_text), Toast.LENGTH_SHORT)
-                        .show()
+                    if (fromAutoManga) {
+                        autoMangaWatch.markOverlayVisible(false)
+                        scheduleAutoMangaTick()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.msg_no_english_text),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                     return@recognizeLines
                 }
 
@@ -343,29 +779,56 @@ class OverlayService : Service() {
                     )
 
                     mainHandler.post {
+                        isScanInFlight = false
                         if (isDestroyed) return@post
+
+                        if (fromAutoManga && !isAutoMangaEnabled) {
+                            setBubbleMode(BubbleMode.READY)
+                            return@post
+                        }
+
                         if (result.blocks.isEmpty()) {
                             setBubbleMode(BubbleMode.READY)
-                            val msg = if (result.skippedIndonesian > 0) {
-                                getString(R.string.msg_already_indonesian)
+                            if (fromAutoManga) {
+                                autoMangaWatch.markOverlayVisible(false)
+                                scheduleAutoMangaTick()
                             } else {
-                                getString(R.string.msg_no_english_text)
+                                val msg = if (result.skippedIndonesian > 0) {
+                                    getString(R.string.msg_already_indonesian)
+                                } else {
+                                    getString(R.string.msg_no_english_text)
+                                }
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                             }
-                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         } else {
-                            showTranslationOverlay(result.blocks, capWidth, capHeight)
+                            showTranslationOverlay(
+                                blocks = result.blocks,
+                                capWidth = fullCapWidth,
+                                capHeight = fullCapHeight,
+                                touchThrough = fromAutoManga,
+                            )
+                            if (fromAutoManga) {
+                                autoMangaWatch.markOverlayVisible(true)
+                                scheduleAutoMangaTick()
+                            }
                         }
                     }
                 }
             },
             onError = { err ->
+                isScanInFlight = false
                 if (isDestroyed) return@recognizeLines
                 setBubbleMode(BubbleMode.READY)
-                Toast.makeText(
-                    this,
-                    getString(R.string.msg_ocr_error, err.message ?: "unknown"),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                if (fromAutoManga) {
+                    autoMangaWatch.markOverlayVisible(false)
+                    scheduleAutoMangaTick()
+                } else {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.msg_ocr_error, err.message ?: "unknown"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             },
         )
     }
@@ -374,42 +837,44 @@ class OverlayService : Service() {
         blocks: List<TranslatedBlock>,
         capWidth: Int,
         capHeight: Int,
+        touchThrough: Boolean,
     ) {
-        dismissTranslationOverlay()
+        dismissTranslationOverlay(keepAutoMode = touchThrough)
 
-        val overlayView = TranslationOverlayView(this) {
-            dismissTranslationOverlay()
-        }
+        val overlayView = TranslationOverlayView(
+            context = this,
+            touchThrough = touchThrough,
+            onCardsLaidOut = if (touchThrough) {
+                { cardRects, screenW, screenH ->
+                    val combined = ArrayList<LayoutRect>(cardRects.size + 1)
+                    combined.addAll(cardRects)
+                    currentBubbleScreenRect()?.let { combined.add(it) }
+                    val thumbRegions = mapRectsToThumbRegions(
+                        rects = combined,
+                        screenWidth = screenW,
+                        screenHeight = screenH,
+                        thumbWidth = lastAutoThumbW,
+                        thumbHeight = lastAutoThumbH,
+                    )
+                    autoMangaWatch.setExcludedRegions(thumbRegions)
+                }
+            } else {
+                null
+            },
+            onDismissRequested = {
+                dismissTranslationOverlay()
+            },
+        )
         overlayView.setTranslations(blocks, capWidth, capHeight)
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-
-        windowManager.addView(overlayView, params)
+        windowManager.addView(overlayView, fullScreenOverlayParams(touchThrough = touchThrough))
         translationOverlay = overlayView
 
-        // Ensure the Floating Bubble stays ABOVE the translation overlay so user can tap X anytime.
         bringBubbleToFront()
-        setBubbleMode(BubbleMode.OVERLAY_SHOWN)
+        setBubbleMode(if (touchThrough) BubbleMode.READY else BubbleMode.OVERLAY_SHOWN)
     }
 
-    private fun dismissTranslationOverlay() {
+    private fun dismissTranslationOverlay(keepAutoMode: Boolean = false) {
         val overlay = translationOverlay ?: return
         translationOverlay = null
         runCatching {
@@ -417,10 +882,114 @@ class OverlayService : Service() {
                 windowManager.removeView(overlay)
             }
         }
+        if (keepAutoMode) {
+            autoMangaWatch.markOverlayVisible(false)
+        }
         if (bubbleMode == BubbleMode.OVERLAY_SHOWN) {
             setBubbleMode(BubbleMode.READY)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Long-Press Quick Menu Pill beside Floating Bubble
+    // -------------------------------------------------------------------------
+
+    @SuppressLint("InflateParams")
+    private fun showQuickMenu() {
+        if (isDestroyed || quickMenuBackdrop != null) return
+        val bParams = bubbleParams ?: return
+
+        val (screenW, screenH) = currentScreenSize()
+        val density = resources.displayMetrics.density
+        val menuWidthPx = (188 * density).toInt()
+        val estMenuHeightPx = (224 * density).toInt()
+        val gapPx = (10 * density).toInt()
+
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(0x00000000)
+            setOnClickListener { dismissQuickMenu() }
+        }
+
+        val menuCard = LayoutInflater.from(this).inflate(R.layout.view_bubble_menu, backdrop, false)
+        val btnRegion = menuCard.findViewById<TextView>(R.id.btnQuickRegion)
+        val btnAutoManga = menuCard.findViewById<TextView>(R.id.btnQuickAutoManga)
+        val btnDashboard = menuCard.findViewById<TextView>(R.id.btnQuickDashboard)
+        val btnStop = menuCard.findViewById<TextView>(R.id.btnQuickStop)
+
+        if (isAutoMangaEnabled) {
+            btnAutoManga.text = getString(R.string.quick_menu_auto_on)
+            btnAutoManga.setTextColor(ContextCompat.getColor(this, R.color.status_active_text))
+            btnAutoManga.setBackgroundResource(R.drawable.bg_option_selected)
+        } else {
+            btnAutoManga.text = getString(R.string.quick_menu_auto_off)
+            btnAutoManga.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            btnAutoManga.setBackgroundResource(R.drawable.bg_option_unselected)
+        }
+
+        btnRegion.setOnClickListener {
+            dismissQuickMenu()
+            startRegionSelectFlow()
+        }
+        btnAutoManga.setOnClickListener {
+            dismissQuickMenu()
+            if (isAutoMangaEnabled) {
+                disableAutoMangaInternal(showToast = true)
+            } else {
+                enableAutoMangaFlow()
+            }
+        }
+        btnDashboard.setOnClickListener {
+            dismissQuickMenu()
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(intent)
+        }
+        btnStop.setOnClickListener {
+            dismissQuickMenu()
+            stopSelf()
+        }
+
+        val onRightHalf = (bParams.x + bubbleSizePx / 2) >= screenW / 2
+        val menuX = if (onRightHalf) {
+            (bParams.x - menuWidthPx - gapPx).coerceAtLeast(edgeMarginPx)
+        } else {
+            (bParams.x + bubbleSizePx + gapPx)
+                .coerceAtMost((screenW - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+        }
+        val menuY = (bParams.y - estMenuHeightPx / 3).coerceIn(
+            (32 * density).toInt(),
+            (screenH - estMenuHeightPx - (32 * density).toInt()).coerceAtLeast((32 * density).toInt()),
+        )
+
+        val cardLp = FrameLayout.LayoutParams(
+            menuWidthPx,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            leftMargin = menuX
+            topMargin = menuY
+        }
+        backdrop.addView(menuCard, cardLp)
+
+        windowManager.addView(backdrop, fullScreenOverlayParams(touchThrough = false))
+        quickMenuBackdrop = backdrop
+        bringBubbleToFront()
+    }
+
+    private fun dismissQuickMenu() {
+        val view = quickMenuBackdrop ?: return
+        quickMenuBackdrop = null
+        runCatching {
+            if (view.isAttachedToWindow) {
+                windowManager.removeView(view)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Floating Bubble Lifecycle & Touch Handling
+    // -------------------------------------------------------------------------
 
     private fun bringBubbleToFront() {
         val view = bubbleView ?: return
@@ -433,9 +1002,20 @@ class OverlayService : Service() {
         }
     }
 
+    private fun updateBubbleAppearance() {
+        bubbleContainer?.setBackgroundResource(
+            if (isAutoMangaEnabled) {
+                R.drawable.bg_floating_bubble_auto
+            } else {
+                R.drawable.bg_floating_bubble
+            },
+        )
+    }
+
     private fun setBubbleMode(mode: BubbleMode) {
         bubbleMode = mode
         bubbleView?.visibility = View.VISIBLE
+        updateBubbleAppearance()
         when (mode) {
             BubbleMode.READY -> {
                 bubbleLogo?.visibility = View.VISIBLE
@@ -465,6 +1045,7 @@ class OverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility", "InflateParams")
     private fun attachFloatingBubble() {
         val view = LayoutInflater.from(this).inflate(R.layout.view_floating_bubble, null)
+        bubbleContainer = view.findViewById(R.id.bubbleContainer)
         bubbleLogo = view.findViewById(R.id.imgBubbleLogo)
         bubbleClose = view.findViewById(R.id.imgBubbleClose)
         bubbleProgress = view.findViewById(R.id.progressBubbleScan)
@@ -497,11 +1078,21 @@ class OverlayService : Service() {
         var startX = 0
         var startY = 0
         var isDragging = false
+        var longPressTriggered = false
+
+        val longPressRunnable = Runnable {
+            if (!isDestroyed && !isDragging && bubbleMode != BubbleMode.SCANNING) {
+                longPressTriggered = true
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showQuickMenu()
+            }
+        }
 
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     mainHandler.removeCallbacks(idleFadeRunnable)
+                    mainHandler.removeCallbacks(longPressRunnable)
                     snapAnimator?.cancel()
                     v.animate().alpha(1f).setDuration(120L).start()
                     downRawX = event.rawX
@@ -509,6 +1100,8 @@ class OverlayService : Service() {
                     startX = params.x
                     startY = params.y
                     isDragging = false
+                    longPressTriggered = false
+                    mainHandler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT_MS)
                     true
                 }
 
@@ -517,6 +1110,8 @@ class OverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         isDragging = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        dismissQuickMenu()
                     }
                     if (isDragging && v.isAttachedToWindow) {
                         val (curW, curH) = currentScreenSize()
@@ -531,7 +1126,10 @@ class OverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (longPressTriggered) {
+                        // Quick menu already opened on long press.
+                    } else if (isDragging) {
                         val (curW, curH) = currentScreenSize()
                         val targetX = computeSnapEdgeX(
                             currentX = params.x,
@@ -563,6 +1161,7 @@ class OverlayService : Service() {
     private fun detachFloatingBubble() {
         val view = bubbleView ?: return
         bubbleView = null
+        bubbleContainer = null
         bubbleLogo = null
         bubbleClose = null
         bubbleProgress = null
@@ -570,6 +1169,63 @@ class OverlayService : Service() {
         runCatching {
             if (view.isAttachedToWindow) {
                 windowManager.removeView(view)
+            }
+        }
+    }
+
+    private fun currentBubbleScreenRect(): LayoutRect? {
+        val view = bubbleView ?: return null
+        if (!view.isAttachedToWindow) return null
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val w = view.width.takeIf { it > 0 } ?: bubbleSizePx
+        val h = view.height.takeIf { it > 0 } ?: bubbleSizePx
+        return LayoutRect(
+            x = loc[0].toFloat(),
+            y = loc[1].toFloat(),
+            w = w.toFloat(),
+            h = h.toFloat(),
+            originalY = loc[1].toFloat(),
+        )
+    }
+
+    private fun bubbleRectInBitmapCoords(capWidth: Int, capHeight: Int): LayoutRect? {
+        val screenRect = currentBubbleScreenRect() ?: return null
+        val (displayW, displayH) = currentScreenSize()
+        if (displayW <= 0 || displayH <= 0) return null
+        val sx = capWidth.toFloat() / displayW.toFloat()
+        val sy = capHeight.toFloat() / displayH.toFloat()
+        val pad = 6f
+        return LayoutRect(
+            x = screenRect.x * sx - pad,
+            y = screenRect.y * sy - pad,
+            w = screenRect.w * sx + pad * 2f,
+            h = screenRect.h * sy + pad * 2f,
+            originalY = screenRect.y * sy - pad,
+        )
+    }
+
+    private fun fullScreenOverlayParams(touchThrough: Boolean): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (touchThrough) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
     }
@@ -659,7 +1315,7 @@ class OverlayService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildPersistentNotification(captureReady: Boolean): Notification {
+    private fun buildPersistentNotification(projectionActive: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -680,10 +1336,11 @@ class OverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val contentText = if (captureReady) {
-            getString(R.string.notif_text_ready)
-        } else {
-            getString(R.string.notif_text)
+        val contentText = when {
+            isAutoMangaEnabled -> getString(R.string.notif_text_auto_manga)
+            TlpackCaptureAccessibilityService.isConnected() -> getString(R.string.notif_text_no_popup)
+            projectionActive -> getString(R.string.notif_text_ready)
+            else -> getString(R.string.notif_text)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -704,10 +1361,13 @@ class OverlayService : Service() {
         const val ACTION_STOP = "com.amrizaladhetiya.tlpack.action.STOP"
         const val ACTION_PROJECTION_GRANTED = "com.amrizaladhetiya.tlpack.action.PROJECTION_GRANTED"
         const val ACTION_PROJECTION_DENIED = "com.amrizaladhetiya.tlpack.action.PROJECTION_DENIED"
+        const val ACTION_SET_AUTO_MANGA = "com.amrizaladhetiya.tlpack.action.SET_AUTO_MANGA"
+        const val ACTION_START_REGION_SELECT = "com.amrizaladhetiya.tlpack.action.START_REGION_SELECT"
 
         private const val EXTRA_RESULT_CODE = "extra_result_code"
         private const val EXTRA_RESULT_DATA = "extra_result_data"
-        private const val EXTRA_TRIGGER_SCAN = "extra_trigger_scan"
+        private const val EXTRA_POST_GRANT_ACTION = "extra_post_grant_action"
+        private const val EXTRA_ENABLE_AUTO_MANGA = "extra_enable_auto_manga"
 
         private const val CHANNEL_ID = "tlpack_overlay_service"
         private const val NOTIFICATION_ID = 1001
@@ -717,17 +1377,16 @@ class OverlayService : Service() {
         private const val IDLE_FADE_DURATION_MS = 220L
         private const val SNAP_ANIM_DURATION_MS = 220L
         private const val BUBBLE_HIDE_CAPTURE_DELAY_MS = 75L
+        private const val LONG_PRESS_TIMEOUT_MS = 420L
+        private const val AUTO_POLL_INTERVAL_PROJECTION_MS = 650L
+        private const val AUTO_POLL_INTERVAL_ACCESSIBILITY_MS = 1_200L
+        private const val AUTO_THUMB_WIDTH = 120
         private const val IDLE_ALPHA = 0.55f
 
         fun start(context: Context) {
-            val intent = Intent(context, OverlayService::class.java).apply {
+            dispatchServiceIntent(context, Intent(context, OverlayService::class.java).apply {
                 action = ACTION_START
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            })
         }
 
         fun stop(context: Context) {
@@ -737,23 +1396,31 @@ class OverlayService : Service() {
             context.stopService(intent)
         }
 
+        fun setAutoManga(context: Context, enabled: Boolean) {
+            dispatchServiceIntent(context, Intent(context, OverlayService::class.java).apply {
+                action = ACTION_SET_AUTO_MANGA
+                putExtra(EXTRA_ENABLE_AUTO_MANGA, enabled)
+            })
+        }
+
+        fun startRegionSelect(context: Context) {
+            dispatchServiceIntent(context, Intent(context, OverlayService::class.java).apply {
+                action = ACTION_START_REGION_SELECT
+            })
+        }
+
         fun notifyProjectionGranted(
             context: Context,
             resultCode: Int,
             data: Intent,
-            triggerScan: Boolean,
+            postGrantAction: String,
         ) {
-            val intent = Intent(context, OverlayService::class.java).apply {
+            dispatchServiceIntent(context, Intent(context, OverlayService::class.java).apply {
                 action = ACTION_PROJECTION_GRANTED
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
-                putExtra(EXTRA_TRIGGER_SCAN, triggerScan)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+                putExtra(EXTRA_POST_GRANT_ACTION, postGrantAction)
+            })
         }
 
         fun notifyProjectionDenied(context: Context) {
@@ -761,6 +1428,14 @@ class OverlayService : Service() {
                 action = ACTION_PROJECTION_DENIED
             }
             runCatching { context.startService(intent) }
+        }
+
+        private fun dispatchServiceIntent(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 }

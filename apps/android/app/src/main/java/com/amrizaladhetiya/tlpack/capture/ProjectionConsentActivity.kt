@@ -18,7 +18,7 @@ import com.amrizaladhetiya.tlpack.service.OverlayService
  * consent once per session and immediately forward the token to [OverlayService].
  */
 class ProjectionConsentActivity : AppCompatActivity() {
-    private var triggerScanAfterGrant: Boolean = true
+    private var postGrantAction: String = ACTION_SCAN_FULL
 
     private val consentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -29,7 +29,7 @@ class ProjectionConsentActivity : AppCompatActivity() {
                 context = this,
                 resultCode = result.resultCode,
                 data = data,
-                triggerScan = triggerScanAfterGrant,
+                postGrantAction = postGrantAction,
             )
         } else {
             OverlayService.notifyProjectionDenied(this)
@@ -41,7 +41,7 @@ class ProjectionConsentActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        triggerScanAfterGrant = intent.getBooleanExtra(EXTRA_TRIGGER_SCAN, true)
+        postGrantAction = intent.getStringExtra(EXTRA_POST_GRANT_ACTION) ?: ACTION_SCAN_FULL
 
         if (savedInstanceState == null) {
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -55,12 +55,17 @@ class ProjectionConsentActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_TRIGGER_SCAN = "extra_trigger_scan"
+        private const val EXTRA_POST_GRANT_ACTION = "extra_post_grant_action"
 
-        fun launch(context: Context, triggerScanAfterGrant: Boolean) {
+        const val ACTION_SCAN_FULL = "scan_full"
+        const val ACTION_REGION_SELECT = "region_select"
+        const val ACTION_AUTO_MANGA = "auto_manga"
+        const val ACTION_NONE = "none"
+
+        fun launch(context: Context, postGrantAction: String = ACTION_SCAN_FULL) {
             val intent = Intent(context, ProjectionConsentActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                putExtra(EXTRA_TRIGGER_SCAN, triggerScanAfterGrant)
+                putExtra(EXTRA_POST_GRANT_ACTION, postGrantAction)
             }
             context.startActivity(intent)
         }

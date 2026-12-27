@@ -1,2 +1,19 @@
-# Add project specific ProGuard rules here.
-# Keep rules for Stage 2 (ML Kit OCR / networking) will be added when minify is enabled.
+# TLPack Android Release R8 / ProGuard Rules
+
+# Keep Android entry-point components & accessibility service
+-keep class com.amrizaladhetiya.tlpack.MainActivity { *; }
+-keep class com.amrizaladhetiya.tlpack.service.OverlayService { *; }
+-keep class com.amrizaladhetiya.tlpack.capture.ProjectionConsentActivity { *; }
+-keep class com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService { *; }
+
+# Keep ViewBinding generated classes
+-keep class com.amrizaladhetiya.tlpack.databinding.** { *; }
+
+# Keep bundled Google ML Kit Text Recognition classes & JNI entrypoints
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.libraries.vision.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+-dontwarn com.google.android.libraries.vision.**
+-dontwarn javax.annotation.**
+-dontwarn org.checkerframework.**

@@ -29,6 +29,8 @@ import kotlin.math.min
 @SuppressLint("ViewConstructor")
 class TranslationOverlayView(
     context: Context,
+    private val touchThrough: Boolean = false,
+    private val onCardsLaidOut: ((screenCardRects: List<LayoutRect>, screenW: Int, screenH: Int) -> Unit)? = null,
     private val onDismissRequested: () -> Unit,
 ) : View(context) {
 
@@ -131,6 +133,7 @@ class TranslationOverlayView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (touchThrough) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val tx = event.x
             val ty = event.y
@@ -307,6 +310,18 @@ class TranslationOverlayView(
         )
 
         preparedCards = cards
+        onCardsLaidOut?.let { callback ->
+            val screenRects = cards.map { c ->
+                LayoutRect(
+                    x = c.rect.x + offsetX,
+                    y = c.rect.y + offsetY,
+                    w = c.rect.w,
+                    h = c.rect.h,
+                    originalY = c.rect.originalY + offsetY,
+                )
+            }
+            callback(screenRects, displayW.toInt().coerceAtLeast(1), displayH.toInt().coerceAtLeast(1))
+        }
     }
 
     private fun fitStaticLayout(

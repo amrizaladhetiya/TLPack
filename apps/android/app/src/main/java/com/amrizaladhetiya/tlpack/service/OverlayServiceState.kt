@@ -3,8 +3,9 @@ package com.amrizaladhetiya.tlpack.service
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * Process-local observable state for [OverlayService] so [com.amrizaladhetiya.tlpack.MainActivity]
- * stays synchronized with both bubble running state and active `MediaProjection` capture consent.
+ * Process-local observable state for [OverlayService] and
+ * [com.amrizaladhetiya.tlpack.capture.TlpackCaptureAccessibilityService] so
+ * [com.amrizaladhetiya.tlpack.MainActivity] stays synchronized in real time.
  */
 object OverlayServiceState {
     @Volatile
@@ -13,6 +14,14 @@ object OverlayServiceState {
 
     @Volatile
     var hasCaptureConsent: Boolean = false
+        private set
+
+    @Volatile
+    var isAutoMangaEnabled: Boolean = false
+        private set
+
+    @Volatile
+    var isAccessibilityConnected: Boolean = false
         private set
 
     private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
@@ -29,12 +38,23 @@ object OverlayServiceState {
         isRunning = running
         if (!running) {
             hasCaptureConsent = false
+            isAutoMangaEnabled = false
         }
         notifyListeners()
     }
 
     internal fun setHasCaptureConsent(granted: Boolean) {
         hasCaptureConsent = granted
+        notifyListeners()
+    }
+
+    internal fun setAutoMangaEnabled(enabled: Boolean) {
+        isAutoMangaEnabled = enabled
+        notifyListeners()
+    }
+
+    fun setAccessibilityConnected(connected: Boolean) {
+        isAccessibilityConnected = connected
         notifyListeners()
     }
 
