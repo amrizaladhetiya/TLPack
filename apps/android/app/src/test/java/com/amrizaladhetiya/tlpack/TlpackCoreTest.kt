@@ -249,4 +249,60 @@ class TlpackCoreTest {
         assertEquals(179f, maxBottoms[0], 0.1f)
         assertEquals(2400f, maxBottoms[1], 0.1f)
     }
+
+    @Test
+    fun mergesSameRowItalicFragmentsWhileKeepingColumnsAndCenteredHeadingsSeparate() {
+        val lines = listOf(
+            // Centered narrow heading above a wide body paragraph
+            OcrLine("Examples of Uncountable Nouns", BoundingBox(330f, 950f, 340f, 24f)),
+            // ML Kit split one visual line around italicized "a courage" into 2 horizontal fragments
+            OcrLine("Incorrect: This cliff is scary to climb. It's a good thing I", BoundingBox(120f, 990f, 480f, 24f)),
+            OcrLine("have a courage. (Courage is not", BoundingBox(612f, 991f, 300f, 24f)),
+            // Next wrapped line of the same paragraph
+            OcrLine("something that can be divided, so do not place a before it.)", BoundingBox(120f, 1020f, 520f, 24f)),
+            // Far-apart footer columns on the same horizontal row (must NOT merge!)
+            OcrLine("Articles (a/an/the), Spring 2014.", BoundingBox(120f, 1140f, 280f, 22f)),
+            OcrLine("1 of 4", BoundingBox(880f, 1141f, 60f, 22f)),
+        )
+
+        val blocks = TextBlockMerger.mergeLinesIntoBlocks(lines)
+        assertEquals(4, blocks.size)
+        assertEquals("Examples of Uncountable Nouns", blocks[0].text)
+        assertEquals(
+            "Incorrect: This cliff is scary to climb. It's a good thing I have a courage. (Courage is not something that can be divided, so do not place a before it.)",
+            blocks[1].text,
+        )
+        assertEquals("Articles (a/an/the), Spring 2014.", blocks[2].text)
+        assertEquals("1 of 4", blocks[3].text)
+    }
+
+    @Test
+    fun clampsGlitchySingleLineHeightAndHorizontalExpansionNeighbors() {
+        // Long prose line glitchily reported 68px tall on a 22px body page -> clamped!
+        val clampedProse = OverlayLayoutEngine.clampOutlierLineHeight(
+            blockAvgLineH = 68f,
+            pageMedianLineH = 22f,
+            lineCount = 1,
+            wordCount = 8,
+        )
+        assertTrue("Expected prose outlier clamped, got $clampedProse", clampedProse <= 28f)
+
+        // Genuine big short heading ("Boss Battle") stays large!
+        val bigTitle = OverlayLayoutEngine.clampOutlierLineHeight(
+            blockAvgLineH = 68f,
+            pageMedianLineH = 22f,
+            lineCount = 1,
+            wordCount = 2,
+        )
+        assertEquals(68f, bigTitle, 0.01f)
+
+        // Horizontal neighbors prevent widening into each other
+        val rowBlocks = listOf(
+            BoundingBox(100f, 500f, 250f, 26f), // right = 350
+            BoundingBox(400f, 502f, 250f, 26f), // left = 400
+        )
+        val hBounds = OverlayLayoutEngine.computeSafeHorizontalBounds(rowBlocks, 1080f, minGapPx = 8f)
+        assertEquals(392f, hBounds[0].maxRight, 0.1f)
+        assertEquals(358f, hBounds[1].minLeft, 0.1f)
+    }
 }

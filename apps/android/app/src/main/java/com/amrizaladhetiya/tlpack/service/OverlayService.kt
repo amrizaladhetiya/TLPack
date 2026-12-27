@@ -96,6 +96,8 @@ class OverlayService : Service() {
     private var translationOverlay: TranslationOverlayView? = null
     private var regionSelectOverlay: RegionSelectOverlayView? = null
     private var quickMenuBackdrop: View? = null
+    private var nudgePixelView: View? = null
+    private var nudgeFlip: Boolean = false
 
     private var bubbleMode: BubbleMode = BubbleMode.READY
     private var isAutoMangaEnabled: Boolean = false
@@ -243,6 +245,7 @@ class OverlayService : Service() {
         dismissQuickMenu()
         dismissRegionSelectOverlay()
         dismissTranslationOverlay()
+        detachNudgePixel()
         detachFloatingBubble()
         screenCapturer.release()
         ocrEngine.close()
@@ -258,7 +261,54 @@ class OverlayService : Service() {
     private fun captureFrameInternal(onCaptured: (Bitmap?) -> Unit) {
         val (screenW, screenH) = currentScreenSize()
         val densityDpi = resources.displayMetrics.densityDpi
-        screenCapturer.captureSingleFrame(screenW, screenH, densityDpi, onCaptured)
+        screenCapturer.captureSingleFrame(
+            width = screenW,
+            height = screenH,
+            densityDpi = densityDpi,
+            onStaticScreenNudge = { triggerStaticCompositorNudge() },
+            onCaptured = onCaptured,
+        )
+    }
+
+    /**
+     * Nudges Android SurfaceFlinger with a 1×1 practically-invisible pixel change when capturing
+     * a 100% static page (e.g., idle PDF viewer) so `VirtualDisplay` always receives a fresh
+     * frame within 1 vsync instead of waiting for user touch/animation.
+     */
+    private fun triggerStaticCompositorNudge() {
+        if (isDestroyed || !Settings.canDrawOverlays(this)) return
+        val pixel = nudgePixelView ?: View(this).also { v ->
+            val lp = WindowManager.LayoutParams(
+                1,
+                1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
+            }
+            runCatching {
+                windowManager.addView(v, lp)
+                nudgePixelView = v
+            }
+        }
+        nudgeFlip = !nudgeFlip
+        pixel.setBackgroundColor(if (nudgeFlip) 0x01000000 else 0x02000000)
+        pixel.invalidate()
+    }
+
+    private fun detachNudgePixel() {
+        val v = nudgePixelView ?: return
+        nudgePixelView = null
+        runCatching {
+            if (v.isAttachedToWindow) {
+                windowManager.removeView(v)
+            }
+        }
     }
 
     private fun handleProjectionGranted(intent: Intent) {
@@ -782,7 +832,9 @@ class OverlayService : Service() {
                             )
                             if (fromAutoManga) {
                                 autoMangaWatch.markOverlayVisible(true)
-                                scheduleAutoMangaTick()
+                                // Verify rapidly (~260ms) that the user didn't nudge/scroll while
+                                // OCR+Translate was in flight; otherwise immediately re-align.
+                                scheduleAutoMangaTick(260L)
                             }
                         }
                     }

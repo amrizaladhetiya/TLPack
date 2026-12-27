@@ -183,4 +183,29 @@ class Stage3CoreTest {
         assertTrue(RegionGeometry.isInsideExcludedRect(bubbleText, bubble))
         assertFalse(RegionGeometry.isInsideExcludedRect(normalText, bubble))
     }
+
+    @Test
+    fun autoMangaCatchesModestScrollDuringInFlightScanAndHidesStaleOverlay() {
+        val watch = AutoMangaWatch(
+            AutoMangaConfig(settleMs = 500L, edgeMarginRows = 4),
+        )
+
+        val pageBefore = syntheticThumb(60, 100, 235)
+        fillRect(pageBefore, 6, 20, 54, 30, 30)
+        fillRect(pageBefore, 6, 48, 54, 58, 30)
+        fillRect(pageBefore, 6, 72, 54, 82, 30)
+
+        assertEquals(MangaAction.NONE, watch.onFrame(pageBefore.copy(), 0L))
+        assertEquals(MangaAction.TRIGGER_SCAN, watch.onFrame(pageBefore.copy(), 600L))
+        watch.markOverlayVisible(true)
+
+        // Page scrolled up by ~8px while OCR+Translate was in flight (~8% uncovered pixels changed)
+        val pageScrolledSlightly = syntheticThumb(60, 100, 235)
+        fillRect(pageScrolledSlightly, 6, 12, 54, 22, 30)
+        fillRect(pageScrolledSlightly, 6, 40, 54, 50, 30)
+        fillRect(pageScrolledSlightly, 6, 64, 54, 74, 30)
+
+        // Must immediately return HIDE_OVERLAY rather than locking in misaligned boxes!
+        assertEquals(MangaAction.HIDE_OVERLAY, watch.onFrame(pageScrolledSlightly, 860L))
+    }
 }

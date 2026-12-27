@@ -8,7 +8,7 @@
 **Windows (Pure Rust • ~2,3 MB • 0 MB VRAM) & Android (Kotlin + ML Kit • ~14,3 MB) • 100% Gratis**
 
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-v1.0.0%20x64-0EA5E9?style=flat-square&logo=windows)](https://github.com/amrizaladhetiya/TLPack/releases/tag/v1.0.0)
-[![Android 8+ APK](https://img.shields.io/badge/Android-v1.0.1%20APK-10B981?style=flat-square&logo=android)](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.1)
+[![Android 8+ APK](https://img.shields.io/badge/Android-v1.0.2%20APK-10B981?style=flat-square&logo=android)](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.2)
 [![Pure Rust](https://img.shields.io/badge/Windows-Pure%20Rust%20%7C%200%20MB%20VRAM-F97316?style=flat-square&logo=rust)](#arsitektur--prinsip-desain)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 
@@ -36,12 +36,12 @@ TLPack menerjemahkan teks Inggris di layar **Windows** maupun **Android** secara
 > **Tentang Peringatan Biru Windows SmartScreen:**  
 > Karena TLPack adalah aplikasi *open-source* tanpa sertifikat *Code Signing* berbayar, Windows mungkin memunculkan *"Windows protected your PC"* saat pertama kali dijalankan. Klik **More info → Run anyway**. Semua rilis resmi di-build transparan oleh **GitHub Actions** lengkap dengan `SHA256SUMS.txt`.
 
-### Android (Android 8.0+ / API 26+) — [Rilis Android v1.0.1](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.1)
+### Android (Android 8.0+ / API 26+) — [Rilis Android v1.0.2](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.2)
 
 | Paket | Ukuran | Keterangan |
 | --- | --- | --- |
-| **[`TLPack-Android-v1.0.1-arm64.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.1/TLPack-Android-v1.0.1-arm64.apk)** *(Direkomendasikan)* | **~14,5 MB** | Build R8 ramping (`-dontobfuscate`) untuk mayoritas HP Android modern 64-bit (`arm64-v8a`), sudah termasuk OCR offline Google ML Kit dan **ramah Google Play Protect** (tanpa izin `AccessibilityService` / SMS). |
-| **[`TLPack-Android-v1.0.1-universal.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.1/TLPack-Android-v1.0.1-universal.apk)** | ~43 MB | Build universal untuk perangkat 32-bit lama atau emulator. |
+| **[`TLPack-Android-v1.0.2-arm64.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.2/TLPack-Android-v1.0.2-arm64.apk)** *(Direkomendasikan)* | **~14,3 MB** | Build R8 ramping (`-dontobfuscate`) untuk mayoritas HP Android modern 64-bit (`arm64-v8a`), sudah termasuk OCR offline Google ML Kit dan **ramah Google Play Protect** (tanpa izin `AccessibilityService` / SMS). |
+| **[`TLPack-Android-v1.0.2-universal.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.2/TLPack-Android-v1.0.2-universal.apk)** | ~42,9 MB | Build universal untuk perangkat 32-bit lama atau emulator. |
 
 ---
 
@@ -126,7 +126,7 @@ gradle testDebugUnitTest assembleRelease
 
 ### Roadmap
 - [x] **v1.0.0 Windows:** Real-time EN → ID, Dark Mode Dashboard, Auto Manga Mode, Region Select, 1-Klik AI Groq/Gemini Gratis, Screenshot-friendly, Click-outside dismiss, Installer + Portable.
-- [x] **v1.0.1 Android:** Native Kotlin + Google ML Kit OCR offline, Floating Bubble + Menu Cepat, Auto Manga Mode (tembus sentuh), Scan Area (Region Select), font proporsional, Play-Protect-friendly, & R8 slim APK (`~14,5 MB`).
+- [x] **v1.0.2 Android:** Native Kotlin + Google ML Kit OCR offline, Floating Bubble + Menu Cepat, Auto Manga Mode (tembus sentuh + anti-drift scroll), Scan Area (Region Select), font & kotak presisi (anti-pecah kata miring), Play-Protect-friendly, & R8 slim APK (`~14,3 MB`).
 - [ ] **v1.1.0:** Dukungan multi-bahasa sumber tambahan (JP / ZH / KR) opsional yang terisolasi bersih.
 
 ---

@@ -64,7 +64,7 @@
     <string name="msg_browser_error">Tidak dapat membuka browser.</string>
     <string name="msg_settings_error">Tidak dapat membuka pengaturan sistem.</string>
     <string name="msg_projection_denied">Izin tangkap layar dibatalkan.</string>
-    <string name="msg_capture_failed">Gagal menangkap layar. Ketuk gelembung untuk mencoba lagi.</string>
+    <string name="msg_capture_failed">Gagal menangkap layar. Pastikan Perekam Layar HP tidak sedang aktif, lalu ketuk gelembung lagi.</string>
     <string name="msg_region_too_small">Area pilihan terlalu kecil, silakan seret kotak lebih lebar.</string>
     <string name="msg_no_english_text">Tidak ada teks Inggris terdeteksi di layar.</string>
     <string name="msg_already_indonesian">Teks di layar sudah Bahasa Indonesia (dilewati).</string>

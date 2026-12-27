@@ -471,9 +471,12 @@ class AutoMangaWatch(
                     pixelDeltaThreshold = config.pixelDeltaThreshold,
                     edgeMarginRows = config.edgeMarginRows,
                 )
+                // Even a modest scroll (~4.5% of uncovered pixels changing) during the ~0.6s
+                // OCR+Translate round-trip means the newly painted overlay is now misaligned with
+                // the scrolled page -> hide immediately and re-scan at the exact new position!
                 val scrolledDuringScan = !uniformDim &&
-                    checkMetrics.changedPixelRatio >= config.strongChangedRatio &&
-                    checkMetrics.meanAbsDiff >= config.motionMeanThreshold
+                    checkMetrics.changedPixelRatio >= config.motionChangedRatio &&
+                    checkMetrics.meanAbsDiff >= config.motionMeanThreshold * 0.85f
 
                 if (scrolledDuringScan) {
                     lastSeen = frame

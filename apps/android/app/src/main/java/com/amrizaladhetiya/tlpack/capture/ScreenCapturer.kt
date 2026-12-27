@@ -56,6 +56,7 @@ class ScreenCapturer(
         width: Int,
         height: Int,
         densityDpi: Int,
+        onStaticScreenNudge: (() -> Unit)? = null,
         onCaptured: (Bitmap?) -> Unit,
     ) {
         val projection = mediaProjection
@@ -85,6 +86,11 @@ class ScreenCapturer(
         }
 
         val timeoutRunnable = Runnable { finishCapture(null) }
+        val nudgeRunnable = Runnable {
+            if (!delivered.get()) {
+                mainHandler.post { onStaticScreenNudge?.invoke() }
+            }
+        }
 
         reader.setOnImageAvailableListener({ ir ->
             if (delivered.get()) return@setOnImageAvailableListener
@@ -108,9 +114,11 @@ class ScreenCapturer(
                     paddedBitmap
                 }
 
+                workerHandler.removeCallbacks(nudgeRunnable)
                 workerHandler.removeCallbacks(timeoutRunnable)
                 finishCapture(finalBitmap)
             } catch (_: Throwable) {
+                workerHandler.removeCallbacks(nudgeRunnable)
                 workerHandler.removeCallbacks(timeoutRunnable)
                 finishCapture(null)
             } finally {
@@ -143,13 +151,18 @@ class ScreenCapturer(
                 }
                 existingVd.setSurface(reader.surface)
             }
+            if (onStaticScreenNudge != null) {
+                workerHandler.postDelayed(nudgeRunnable, STATIC_NUDGE_DELAY_MS)
+            }
             workerHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS)
         } catch (_: SecurityException) {
+            workerHandler.removeCallbacks(nudgeRunnable)
             workerHandler.removeCallbacks(timeoutRunnable)
             finishCapture(null)
             releaseProjectionOnly()
             onProjectionRevoked()
         } catch (_: Throwable) {
+            workerHandler.removeCallbacks(nudgeRunnable)
             workerHandler.removeCallbacks(timeoutRunnable)
             finishCapture(null)
         }
@@ -187,6 +200,7 @@ class ScreenCapturer(
     }
 
     companion object {
-        private const val CAPTURE_TIMEOUT_MS = 1_600L
+        private const val STATIC_NUDGE_DELAY_MS = 260L
+        private const val CAPTURE_TIMEOUT_MS = 2_000L
     }
 }

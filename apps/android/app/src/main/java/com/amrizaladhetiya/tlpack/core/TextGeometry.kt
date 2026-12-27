@@ -31,6 +31,9 @@ data class BoundingBox(
 
     fun horizontalOverlap(other: BoundingBox): Float =
         (min(right, other.right) - max(left, other.left)).coerceAtLeast(0f)
+
+    fun verticalOverlap(other: BoundingBox): Float =
+        (min(bottom, other.bottom) - max(top, other.top)).coerceAtLeast(0f)
 }
 
 /**
@@ -60,7 +63,12 @@ data class TranslatedBlock(
 
 /**
  * Merges raw ML Kit OCR lines into cohesive English sentences, paragraphs, and manga speech
- * bubbles (rejoining line-wrap hyphens cleanly without merging distant side-by-side bubbles).
+ * bubbles:
+ * 1. Pass 1 (`mergeSameRowFragments`): stitches horizontal fragments on the same visual line
+ *    (which ML Kit frequently splits around italicized/bold words in PDFs and UI tooltips) while
+ *    keeping distant columns (like left footer + right page number) strictly separate.
+ * 2. Pass 2: clusters vertically adjacent lines into intact paragraphs/speech bubbles while
+ *    keeping centered headings separate from wide body paragraphs below them.
  */
 object TextBlockMerger {
     fun mergeLinesIntoBlocks(lines: List<OcrLine>): List<TextBlock> {
@@ -69,7 +77,8 @@ object TextBlockMerger {
             .filter { it.text.isNotEmpty() && it.bounds.isValid }
         if (valid.isEmpty()) return emptyList()
 
-        val sorted = valid.sortedWith(compareBy<OcrLine> { it.bounds.top }.thenBy { it.bounds.left })
+        val unifiedLines = mergeSameRowFragments(valid)
+        val sorted = unifiedLines.sortedWith(compareBy<OcrLine> { it.bounds.top }.thenBy { it.bounds.left })
 
         class MutableCluster(first: OcrLine) {
             val items = mutableListOf(first)
@@ -126,6 +135,58 @@ object TextBlockMerger {
             .sortedWith(compareBy<TextBlock> { it.bounds.top }.thenBy { it.bounds.left })
     }
 
+    /**
+     * Pass 1: Stitches horizontal OCR fragments sitting on the same visual text line (e.g., when
+     * ML Kit splits a sentence around italicized words like `I have ` + *`a courage`* + `. (Courage...`).
+     * Preserves wide column gaps (e.g. left footer text vs right-aligned `"1 of 4"`).
+     */
+    internal fun mergeSameRowFragments(lines: List<OcrLine>): List<OcrLine> {
+        if (lines.size <= 1) return lines
+        val sorted = lines.sortedWith(compareBy<OcrLine> { it.bounds.left }.thenBy { it.bounds.top })
+        val merged = mutableListOf<OcrLine>()
+
+        for (candidate in sorted) {
+            var matchIdx = -1
+            var bestGap = Float.MAX_VALUE
+
+            for (i in merged.indices) {
+                val existing = merged[i]
+                val hA = existing.bounds.height.coerceAtLeast(1f)
+                val hB = candidate.bounds.height.coerceAtLeast(1f)
+                val minH = min(hA, hB)
+                val maxH = max(hA, hB)
+                if (maxH / minH > 1.75f) continue
+
+                val vOverlap = existing.bounds.verticalOverlap(candidate.bounds)
+                val centerDy = abs(existing.bounds.centerY - candidate.bounds.centerY)
+                if (vOverlap < minH * 0.48f && centerDy > minH * 0.35f) continue
+
+                val horizGap = candidate.bounds.left - existing.bounds.right
+                val avgH = (hA + hB) * 0.5f
+                // Allow slight overlap from italic kerning or normal word/punctuation spacing,
+                // while rejecting distant side-by-side columns or speech bubbles (> 2.2 * lineH).
+                if (horizGap >= -avgH * 0.65f && horizGap <= avgH * 2.2f) {
+                    if (horizGap < bestGap) {
+                        bestGap = horizGap
+                        matchIdx = i
+                    }
+                }
+            }
+
+            if (matchIdx >= 0) {
+                val existing = merged[matchIdx]
+                val combinedText = cleanupPunctuationSpacing("${existing.text} ${candidate.text}")
+                // Keep a clean row height (median-like max of the two, avoiding inflation if identical)
+                val unionBounds = existing.bounds.union(candidate.bounds)
+                merged[matchIdx] = OcrLine(combinedText, unionBounds)
+            } else {
+                merged.add(candidate)
+            }
+        }
+
+        return merged
+    }
+
     private fun canAppendToCluster(
         prevLine: OcrLine,
         clusterBounds: BoundingBox,
@@ -135,30 +196,43 @@ object TextBlockMerger {
         val h1 = avgHeight.coerceAtLeast(1f)
         val h2 = nextLine.bounds.height.coerceAtLeast(1f)
         val heightRatio = max(h1, h2) / min(h1, h2)
-        if (heightRatio > 1.85f) return false
+        if (heightRatio > 1.65f) return false
 
         val refHeight = max(prevLine.bounds.height, h2)
         val verticalGap = nextLine.bounds.top - prevLine.bounds.bottom
-        // Reject lines on the exact same horizontal row (side-by-side columns/bubbles)
-        // or lines separated by a wide paragraph break.
-        if (verticalGap < -refHeight * 0.45f || verticalGap > refHeight * 0.90f) {
+        // Reject same-row side-by-side columns or wide paragraph breaks.
+        if (verticalGap < -refHeight * 0.35f || verticalGap > refHeight * 0.72f) {
             return false
         }
+
+        // Prevent merging a narrow centered heading into a wide body paragraph underneath it.
+        val prevIsNarrowCentered =
+            prevLine.bounds.width < nextLine.bounds.width * 0.60f &&
+                prevLine.bounds.left > nextLine.bounds.left + refHeight * 1.4f &&
+                prevLine.bounds.right < nextLine.bounds.right - refHeight * 1.4f
+        if (prevIsNarrowCentered) return false
+
+        // Prevent merging a full-width paragraph into a narrow centered heading underneath it.
+        val nextIsNarrowCentered =
+            nextLine.bounds.width < prevLine.bounds.width * 0.60f &&
+                nextLine.bounds.left > prevLine.bounds.left + refHeight * 1.4f &&
+                nextLine.bounds.right < prevLine.bounds.right - refHeight * 1.4f
+        if (nextIsNarrowCentered && verticalGap > refHeight * 0.25f) return false
 
         val overlap = prevLine.bounds.horizontalOverlap(nextLine.bounds)
         val clusterOverlap = clusterBounds.horizontalOverlap(nextLine.bounds)
         val minWidth = min(prevLine.bounds.width, nextLine.bounds.width).coerceAtLeast(1f)
         val overlapRatio = max(overlap, clusterOverlap) / minWidth
 
-        val leftAligned = abs(nextLine.bounds.left - clusterBounds.left) <= refHeight * 1.4f
-        val centerAligned = abs(nextLine.bounds.centerX - clusterBounds.centerX) <= refHeight * 2.2f
+        val leftAligned = abs(nextLine.bounds.left - clusterBounds.left) <= refHeight * 1.35f
+        val centerAligned = abs(nextLine.bounds.centerX - clusterBounds.centerX) <= refHeight * 2.0f
 
         // Do not merge disjoint side-by-side speech bubbles with horizontal separation.
         val horizontalGap = max(
             nextLine.bounds.left - clusterBounds.right,
             clusterBounds.left - nextLine.bounds.right,
         )
-        if (horizontalGap > refHeight * 0.6f) return false
+        if (horizontalGap > refHeight * 0.55f) return false
 
         return overlapRatio >= 0.25f || leftAligned || centerAligned
     }
@@ -184,7 +258,6 @@ object TextBlockMerger {
             val firstNext = part[0]
 
             if (lastChar == '-' && prevBeforeDash.isLetter() && firstNext.isLowerCase()) {
-                // Rejoin broken word across line break: "replen-" + "ish" -> "replenish".
                 sb.setLength(sb.length - 1)
                 sb.append(part)
             } else {

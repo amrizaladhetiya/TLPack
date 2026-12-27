@@ -18,6 +18,15 @@ data class LayoutRect(
 }
 
 /**
+ * Safe horizontal `[minLeft, maxRight]` bounds available to a block without colliding into
+ * horizontally adjacent sibling blocks on the same visual row.
+ */
+data class HorizontalBounds(
+    val minLeft: Float,
+    val maxRight: Float,
+)
+
+/**
  * Proportional typography and card chrome metrics derived directly from the scanned OCR line height.
  */
 data class ProportionalBoxMetrics(
@@ -32,10 +41,10 @@ data class ProportionalBoxMetrics(
 /**
  * Pure-Kotlin layout math for Android [com.amrizaladhetiya.tlpack.overlay.TranslationOverlayView]:
  * - Scales font size, padding, and corner radius directly from each block's scanned `avgLineHeightPx`
- *   so tiny zoomed-out PDF text stays compact without overlapping neighboring paragraphs, while
- *   large manga bubbles and game headings automatically render big and bold.
- * - Computes safe vertical headroom before each block touches the next block underneath.
- * - Enforces a strict maximum vertical shift cap to prevent domino overlap cascades.
+ *   while capping glitchy single-line OCR height spikes on long prose sentences against the page's
+ *   median line height.
+ * - Computes safe vertical headroom AND safe horizontal bounds so no block ever overlaps a
+ *   sibling heading, column, or paragraph.
  */
 object OverlayLayoutEngine {
     /**
@@ -53,6 +62,26 @@ object OverlayLayoutEngine {
     }
 
     /**
+     * Guards against occasional ML Kit bounding-box height spikes on a single long prose line
+     * (e.g., slightly skewed PDF line reported 2.5× taller than the rest of the page). Short
+     * headings/labels (`<= 5` words) retain their natural large height.
+     */
+    fun clampOutlierLineHeight(
+        blockAvgLineH: Float,
+        pageMedianLineH: Float,
+        lineCount: Int,
+        wordCount: Int,
+    ): Float {
+        if (pageMedianLineH <= 1f) return blockAvgLineH
+        // Long multi-word sentences in a single OCR box should not suddenly become giant poster
+        // typography when the rest of the page uses small body font.
+        if (lineCount <= 1 && wordCount >= 6 && blockAvgLineH > pageMedianLineH * 1.55f) {
+            return pageMedianLineH * 1.25f
+        }
+        return blockAvgLineH
+    }
+
+    /**
      * Computes proportional font bounds and padding strictly tied to the scanned text size.
      */
     fun computeProportionalMetrics(
@@ -62,18 +91,14 @@ object OverlayLayoutEngine {
         val d = density.coerceAtLeast(1f)
         val lineH = avgLineHeightPx.coerceAtLeast(6f * d * 0.5f)
 
-        // Match scanned visual scale: ~84% of line box height is close to the original cap+descender size.
-        val maxFont = (lineH * 0.84f).coerceIn(4.8f * d, 34f * d)
-        // Normal shrink target allows Indonesian text (~15-25% longer than English) to wrap cleanly
-        // inside the original footprint without blowing up small PDF lines.
+        val maxFont = (lineH * 0.84f).coerceIn(4.8f * d, 32f * d)
         val minFont = min(lineH * 0.58f, 9.0f * d)
             .coerceIn(4.2f * d, maxFont)
-        // Emergency floor used only when a box would otherwise collide into a neighboring block below.
         val floorFont = min(minFont, max(3.6f * d, lineH * 0.46f))
 
-        val padX = (lineH * 0.28f).coerceIn(2.0f * d, 9.0f * d)
-        val padY = (lineH * 0.14f).coerceIn(1.2f * d, 5.5f * d)
-        val cornerRadius = (lineH * 0.24f).coerceIn(2.5f * d, 8.5f * d)
+        val padX = (lineH * 0.26f).coerceIn(2.0f * d, 8.5f * d)
+        val padY = (lineH * 0.13f).coerceIn(1.0f * d, 5.0f * d)
+        val cornerRadius = (lineH * 0.24f).coerceIn(2.5f * d, 8.0f * d)
 
         return ProportionalBoxMetrics(
             minFontPx = minFont,
@@ -101,7 +126,6 @@ object OverlayLayoutEngine {
             for (j in blocks.indices) {
                 if (i == j) continue
                 val other = blocks[j]
-                // Only consider blocks that start below the top of `cur`.
                 if (other.top <= cur.top + cur.height * 0.35f) continue
                 val overlap = min(cur.right, other.right) - max(cur.left, other.left)
                 val minW = min(cur.width, other.width).coerceAtLeast(1f)
@@ -114,6 +138,36 @@ object OverlayLayoutEngine {
             maxBottoms[i] = limit
         }
         return maxBottoms
+    }
+
+    /**
+     * Computes safe horizontal expansion limits `[minLeft, maxRight]` so widening a narrow
+     * 1-line translation card never covers an adjacent block on the same visual row.
+     */
+    fun computeSafeHorizontalBounds(
+        blocks: List<BoundingBox>,
+        canvasWidth: Float,
+        minGapPx: Float,
+    ): Array<HorizontalBounds> {
+        return Array(blocks.size) { i ->
+            val cur = blocks[i]
+            var minLeft = 0f
+            var maxRight = canvasWidth
+            for (j in blocks.indices) {
+                if (i == j) continue
+                val other = blocks[j]
+                val vOverlap = cur.verticalOverlap(other)
+                val minH = min(cur.height, other.height).coerceAtLeast(1f)
+                if (vOverlap <= minH * 0.20f) continue
+
+                if (other.right <= cur.left + minGapPx) {
+                    minLeft = max(minLeft, (other.right + minGapPx).coerceAtMost(cur.left))
+                } else if (other.left >= cur.right - minGapPx) {
+                    maxRight = min(maxRight, (other.left - minGapPx).coerceAtLeast(cur.right))
+                }
+            }
+            HorizontalBounds(minLeft = minLeft, maxRight = maxRight)
+        }
     }
 
     /**
