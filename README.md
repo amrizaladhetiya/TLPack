@@ -5,17 +5,18 @@
 # TLPack
 
 **Real-time screen translator ringan untuk game, manga, dan artikel (Inggris → Indonesia)**  
-**Pure Rust • ~2,3 MB • 0 MB VRAM • < 15 MB Idle RAM • 100% Gratis**
+**Windows (Pure Rust • ~2,3 MB • 0 MB VRAM) & Android (Kotlin + ML Kit • ~14,3 MB) • 100% Gratis**
 
-[![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0EA5E9?style=flat-square&logo=windows)](https://github.com/amrizaladhetiya/TLPack/releases/latest)
-[![Pure Rust](https://img.shields.io/badge/Pure%20Rust-0%20MB%20VRAM-F97316?style=flat-square&logo=rust)](#arsitektur--prinsip-desain)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
+[![Windows 10/11 x64](https://img.shields.io/badge/Windows-v1.0.0%20x64-0EA5E9?style=flat-square&logo=windows)](https://github.com/amrizaladhetiya/TLPack/releases/tag/v1.0.0)
+[![Android 8+ APK](https://img.shields.io/badge/Android-v1.0.0%20APK-10B981?style=flat-square&logo=android)](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.0)
+[![Pure Rust](https://img.shields.io/badge/Windows-Pure%20Rust%20%7C%200%20MB%20VRAM-F97316?style=flat-square&logo=rust)](#arsitektur--prinsip-desain)
+[![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-TLPack menerjemahkan teks Inggris di layar Windows secara langsung ke Bahasa Indonesia yang luwes & natural — tanpa Electron, tanpa WebView2, tanpa memakan VRAM GPU, dan tetap tembus klik di atas game (*Borderless Windowed*), browser manga, maupun artikel.
+TLPack menerjemahkan teks Inggris di layar **Windows** maupun **Android** secara langsung ke Bahasa Indonesia yang luwes & natural — paham bahasa gaul (slang manga/internet) dan istilah RPG/game, tanpa Electron/WebView2, dan **100% gratis** (tanpa wajib API key).
 
 <div align="center">
   <img src="assets/dashboard-preview.png" alt="TLPack Dark Mode Dashboard" width="460" />
@@ -23,92 +24,111 @@ TLPack menerjemahkan teks Inggris di layar Windows secara langsung ke Bahasa Ind
 
 ---
 
-## Unduh TLPack v1.0.0 (Windows x64)
+## Unduh TLPack v1.0.0
 
-Buka halaman **[GitHub Releases](https://github.com/amrizaladhetiya/TLPack/releases/latest)** dan pilih salah satu paket:
+### Windows (10 / 11 x64) — [Rilis Windows v1.0.0](https://github.com/amrizaladhetiya/TLPack/releases/tag/v1.0.0)
 
 | Paket | Cocok Untuk | Keterangan |
 | --- | --- | --- |
-| **`TLPack-Setup-v1.0.0.exe`** *(Direkomendasikan)* | Pengguna umum | Installer Windows ringan tanpa perlu izin Admin (UAC). Terpasang di `%LocalAppData%\Programs\TLPack` dengan shortcut Start Menu & Desktop. Pengaturan & API key tersimpan aman di `%AppData%\TLPack` saat update. |
-| **`TLPack-v1.0.0-portable.zip`** | Gamer & pengguna teknis | Tinggal ekstrak dan klik ganda `TLPack.exe` tanpa instalasi. Dilengkapi `portable.flag` agar `config.json` & log disimpan di folder yang sama. |
+| **[`TLPack-Setup-v1.0.0.exe`](https://github.com/amrizaladhetiya/TLPack/releases/download/v1.0.0/TLPack-Setup-v1.0.0.exe)** *(Direkomendasikan)* | Pengguna umum | Installer Windows ringan tanpa perlu izin Admin (UAC). Terpasang di `%LocalAppData%\Programs\TLPack` dengan shortcut Start Menu & Desktop. Pengaturan & API key tersimpan aman di `%AppData%\TLPack` saat update. |
+| **[`TLPack-v1.0.0-portable.zip`](https://github.com/amrizaladhetiya/TLPack/releases/download/v1.0.0/TLPack-v1.0.0-portable.zip)** | Gamer & pengguna teknis | Tinggal ekstrak dan klik ganda `TLPack.exe` tanpa instalasi. Dilengkapi `portable.flag` agar `config.json` & log disimpan di folder yang sama. |
 
 > **Tentang Peringatan Biru Windows SmartScreen:**  
-> Karena TLPack adalah aplikasi *open-source* baru tanpa sertifikat *Code Signing* berbayar, Windows mungkin memunculkan pesan *"Windows protected your PC"* saat pertama kali dijalankan. Klik **More info → Run anyway**. Semua rilis resmi di-build secara transparan langsung oleh **GitHub Actions** beserta file verifikasi **`SHA256SUMS.txt`**.
+> Karena TLPack adalah aplikasi *open-source* tanpa sertifikat *Code Signing* berbayar, Windows mungkin memunculkan *"Windows protected your PC"* saat pertama kali dijalankan. Klik **More info → Run anyway**. Semua rilis resmi di-build transparan oleh **GitHub Actions** lengkap dengan `SHA256SUMS.txt`.
+
+### Android (Android 8.0+ / API 26+) — [Rilis Android v1.0.0](https://github.com/amrizaladhetiya/TLPack/releases/tag/android-v1.0.0)
+
+| Paket | Ukuran | Keterangan |
+| --- | --- | --- |
+| **[`TLPack-Android-v1.0.0-arm64.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.0/TLPack-Android-v1.0.0-arm64.apk)** *(Direkomendasikan)* | **14,3 MB** | Build R8 ramping untuk mayoritas HP Android modern 64-bit (`arm64-v8a`), sudah termasuk OCR offline Google ML Kit. |
+| **[`TLPack-Android-v1.0.0-universal.apk`](https://github.com/amrizaladhetiya/TLPack/releases/download/android-v1.0.0/TLPack-Android-v1.0.0-universal.apk)** | 42,9 MB | Build universal untuk perangkat 32-bit lama atau emulator. |
 
 ---
 
-## Fitur Utama
+## Fitur Utama (Windows & Android)
 
-- **Super Ringan (Pure Rust, 0 MB VRAM):** Render overlay & Dashboard 100% di CPU (`tiny-skia` + `cosmic-text`) dengan jendela Win32 *Layered Window* (`UpdateLayeredWindow`) yang tembus klik dan tidak mencuri fokus game.
+- **Super Ringan & Native:**
+  - **Windows:** Pure Rust (~2,3 MB, 0 MB VRAM, < 15 MB idle RAM), render CPU `tiny-skia` + `cosmic-text`, overlay tembus klik Win32 *Layered Window*.
+  - **Android:** Native Kotlin + Google ML Kit OCR offline (~14,3 MB APK `arm64-v8a`), Floating Bubble menempel tepi layar, dan ukuran font/kotak proporsional mengikuti besar teks asli yang di-scan.
 - **Tiga Cara Scan Fleksibel:**
-  - **Manual (`Alt + T`)**: Terjemahkan layar aktif seketika. Tutup cukup dengan **klik kiri/kanan di area kosong luar kotak**, `Esc`, atau `Alt + T`.
-  - **Auto Manga Mode (`Alt + M`)**: Memantau layar secara cerdas; otomatis menghapus overlay lama saat scroll dan menerjemahkan halaman baru begitu layar diam (~0,5 detik), serta 0% CPU saat dimatikan.
-  - **Scan Area Game (`Alt + R` / `Alt + Q`)**: Seret kotak di area dialog tertentu saja.
-- **Terjemahan Luwes & Paham Slang/Istilah Game:**
-  - **Instan (Gratis, Tanpa API Key):** Siap pakai langsung lengkap dengan naturalizer idiom/slang & istilah RPG (`HP`, `Mana`, `Cooldown`, `Crit`, `Flask`, `Boss`, `Checkpoint`).
-  - **AI Groq / AI Gemini (Gratis 1-Klik):** Untuk nuansa dialog manga & sarkasme paling manusiawi, cukup klik **Ambil Key Gratis** → salin key → **Tempel API Key** → **Tes Key** langsung dari Dashboard.
+  - **Scan Layar Penuh:** `Alt + T` (Windows) atau **Ketuk 1× Floating Bubble** (Android).
+  - **Auto Manga Mode:** `Alt + M` (Windows) atau **Sakelar Auto Manga / Menu Cepat Gelembung** (Android) — overlay tembus klik/sentuh; otomatis hilang saat scroll dan menerjemahkan halaman baru begitu layar diam, 0% CPU saat dimatikan.
+  - **Scan Area / Region Select:** `Alt + R` / `Alt + Q` (Windows) atau **Tekan Tahan Gelembung → Scan Area** (Android) — seret kotak khusus area dialog game atau balon komik.
+- **Mode Tanpa Pop-Up (Android 11+, Opsional):** Aktifkan layanan tangkap layar TLPack sekali di *Pengaturan Aksesibilitas* agar scan berjalan 1 ketuk tanpa pop-up izin rekam layar berulang (`canRetrieveWindowContent="false"`, tidak membaca kata sandi atau konten aplikasi lain).
+- **Terjemahan Luwes & Paham Slang/Istilah Game (100% Gratis):**
+  - **Instan (Gratis, Tanpa API Key):** Siap pakai langsung dengan naturalizer idiom/slang & istilah RPG (`HP`, `Mana`, `Cooldown`, `Crit`, `Flask`, `Boss`, `Checkpoint`).
+  - **AI Groq / AI Gemini (Gratis 1-Klik):** Cukup klik **Ambil Key Gratis** → salin key → **Tempel Key** → **Tes Key** langsung dari Dashboard.
   - Dua pilihan gaya bahasa: **Santai (Manga & Game)** dan **Rapi (Artikel)**.
 - **Ramah Pemakaian Harian:**
   - **Auto-Skip Bahasa Indonesia:** Teks yang sudah berbahasa Indonesia dilewati otomatis agar tidak tertimpa kotak.
-  - **Filter HUD Hardware:** Otomatis menyaring angka `FPS`, `MS`, `GPU`, `CPU`, `MEM`, `MHz`, `W` agar tidak memenuhi layar game.
-  - **Anti-Ghost & Screenshot-Friendly:** Overlay otomatis hilang saat `Alt+Tab` ke jendela lain, tetapi **tetap tampil 100% saat mengambil screenshot** (`Win+Shift+S`, `PrintScreen`, Snipping Tool, OBS).
-  - **Cache Lokal 0 ms:** Hingga 2.000 entri terjemahan tersimpan di memori selama sesi berjalan.
+  - **Filter HUD & Status Bar:** Otomatis menyaring angka `FPS`, `MS`, `GPU`, `CPU`, `MEM`, jam & baterai status bar HP.
+  - **Cache Lokal 0 ms:** Terjemahan yang sudah muncul disimpan di memori sesi berjalan.
 
 ---
 
 ## Panduan 30 Detik
 
-1. Jalankan **TLPack** (klik ikon di Desktop / Start Menu, atau klik kiri ikon **TL** di System Tray).
-2. Buka game (**wajib mode Borderless Windowed**, bukan *Exclusive Fullscreen*), manga, atau artikel berbahasa Inggris.
-3. Gunakan pintasan berikut:
+### Di Windows
+1. Jalankan **TLPack** lalu buka game (**wajib mode Borderless Windowed**, bukan *Exclusive Fullscreen*), manga, atau artikel.
+2. Gunakan pintasan:
 
 | Pintasan / Aksi | Fungsi |
 | --- | --- |
-| `Alt + T` | Scan & tampilkan terjemahan seluruh layar aktif |
+| `Alt + T` | Scan & terjemahkan seluruh layar aktif |
 | **Klik kiri / kanan di luar kotak** | Tutup overlay manual seketika (klik tetap tembus ke game/aplikasi) |
 | `Esc` atau `Alt + T` | Tutup overlay manual lewat keyboard |
 | `Alt + M` | Nyalakan / matikan **Auto Manga Mode** |
 | `Alt + R` *(fallback `Alt + Q`)* | Pilih area layar tertentu (**Region Select**) |
-| Klik tombol `X` di Dashboard | Sembunyikan ke System Tray (bebaskan memori UI) |
+
+### Di Android
+1. Buka **TLPack**, beri izin **Tampil di atas aplikasi lain** & **Notifikasi**, lalu nyalakan **Floating Bubble**.
+2. *(Opsional, Android 11+)* Aktifkan **Mode Tanpa Pop-Up** di Dashboard agar scan tidak pernah menampilkan dialog izin rekam layar lagi.
+3. Gestur cepat di atas game/manga/PDF:
+
+| Gestur | Fungsi |
+| --- | --- |
+| **Ketuk 1× Gelembung** | Scan & terjemahkan layar penuh (atau hentikan Auto Manga Mode jika aktif) |
+| **Tekan Tahan Gelembung** | Buka **Menu Cepat** (`Scan Area`, `Auto Manga ON/OFF`, `Dashboard`, `Matikan`) |
+| **Ketuk di luar kotak / ikon `X`** | Tutup overlay terjemahan manual |
+| **Seret Gelembung** | Pindah posisi (otomatis menempel ke tepi kiri/kanan) |
 
 ---
 
-## Arsitektur & Roadmap
-
-Repositori ini menggunakan arsitektur monorepo agar logika inti di `crates/core` dapat dipakai ulang untuk versi **Android** pada tahap berikutnya:
+## Arsitektur & Prinsip Desain
 
 ```text
 TLPack/
-├── crates/core/           # Logika bersama (grouping teks, slang/game naturalizer, LRU cache, Auto Manga diff)
+├── crates/core/           # Otak inti Rust (grouping teks, slang/game naturalizer, cache, Auto Manga diff)
 ├── apps/
-│   └── win-overlay/       # Aplikasi Windows native (Win32, Windows Native OCR, WinHTTP, tiny-skia, cosmic-text)
+│   ├── win-overlay/       # Aplikasi Windows native (Win32, Windows OCR, WinHTTP, tiny-skia, cosmic-text)
+│   └── android/           # Aplikasi Android native (Kotlin, ML Kit OCR, Floating Bubble, Auto Manga, Region Select)
 ├── installer/             # Skrip Inno Setup 6 (tlpack.iss), ikon multi-resolusi (tlpack.ico), & package.ps1
 ├── assets/                # Master logo SVG/PNG & preview Dashboard
-├── .github/workflows/     # CI otomatis & auto-release installer Windows via GitHub Actions
-├── config.example.json    # Contoh struktur konfigurasi
+├── .github/workflows/     # CI & Auto-Release Windows + Android R8 APK via GitHub Actions
+├── config.example.json    # Contoh struktur konfigurasi Windows
 └── LICENSE                # MIT License
 ```
 
-### Build Sendiri dari Source (Windows)
+### Build Sendiri dari Source
 
-Prasyarat: **Rust 1.92+** (toolchain `x86_64-pc-windows-msvc` atau `x86_64-pc-windows-gnu` + Windows 10/11 dengan paket OCR `en-US`).
-
+**Windows (Rust 1.92+):**
 ```powershell
-# Jalankan unit test & clippy
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-
-# Build binary release (~2,3 MB, ikon & metadata tertanam otomatis)
 cargo build --release --workspace
-
-# (Opsional) Kemas Installer Inno Setup + Portable ZIP ke folder dist/
 .\installer\package.ps1 -Version "1.0.0"
+```
+
+**Android (JDK 17 + Android SDK 35):**
+```bash
+cd apps/android
+gradle testDebugUnitTest assembleRelease
 ```
 
 ### Roadmap
 - [x] **v1.0.0 Windows:** Real-time EN → ID, Dark Mode Dashboard, Auto Manga Mode, Region Select, 1-Klik AI Groq/Gemini Gratis, Screenshot-friendly, Click-outside dismiss, Installer + Portable.
+- [x] **v1.0.0 Android:** Native Kotlin + Google ML Kit OCR offline, Floating Bubble + Menu Cepat, Auto Manga Mode (tembus sentuh), Scan Area (Region Select), Mode Tanpa Pop-Up (Android 11+ Accessibility), font proporsional, & R8 slim APK (`14,3 MB`).
 - [ ] **v1.1.0:** Dukungan multi-bahasa sumber tambahan (JP / ZH / KR) opsional yang terisolasi bersih.
-- [ ] **Android App (`apps/android`):** Overlay *Accessibility / MediaProjection* dengan Google ML Kit + `crates/core` via UniFFI/JNI.
 
 ---
 
